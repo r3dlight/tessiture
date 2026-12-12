@@ -30,8 +30,8 @@ Ce qui a été vérifié à ce stade :
   dans le temps, aimantation sur la grille de tempo, réouverture d'un projet sauvegardé.
 - Le bounce d'une piste corrigée dans Bitwig Studio a été confirmé lui aussi, et Bitwig propose bien
   de sauvegarder le projet après une correction.
-- « Tout caler » n'a pas encore été confirmé dans un hôte. Voir [la liste de ce qui reste à
-  faire](#à-faire).
+- « Tout caler » a été confirmé lui aussi sur une vraie voix, après la correction de consonnes
+  qui bourdonnaient quand elles étaient étirées.
 
 ### Ce que Tessiture ne fera pas
 
@@ -367,10 +367,6 @@ La documentation existe en deux fichiers à tenir synchronisés : `README.md` (a
 `README.fr.md` (français).
 
 ### À faire
-
-À vérifier dans un hôte (Bitwig Studio d'abord) :
-
-- « Tout caler » pose toutes les notes sur la grille sans abîmer le son d'une phrase.
 
 Avant une première publication :
 

@@ -29,7 +29,8 @@ What has been verified so far:
   tempo grid, reopening a saved project.
 - Bouncing a corrected track in Bitwig Studio has been confirmed too, and Bitwig does offer to save
   the project after a correction.
-- "Quantize" has not been confirmed in a host yet. See [the to-do list](#to-do).
+- "Quantize" has been confirmed on a real voice as well, after a fix for consonants that buzzed
+  when they were stretched.
 
 ### What Tessiture will not do
 
@@ -353,10 +354,6 @@ The documentation lives in two files that must be kept in sync: `README.md` (Eng
 `README.fr.md` (French).
 
 ### To do
-
-To check in a host (Bitwig Studio first):
-
-- "Quantize" puts every note on the grid without damaging the sound of a phrase.
 
 Before a first release:
 
