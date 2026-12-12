@@ -1,12 +1,12 @@
 <img src="logo.svg" alt="Tessiture" width="230">
 
-# Tessiture — user manual
+# Tessiture user manual
 
 *[Version française](MANUEL.fr.md)*
 
-Tessiture is a pitch-correction plugin for a voice or an instrument that plays one note at a
-time. It records a passage of the track, finds the notes in it and shows them in a piano roll;
-you then move them with the mouse, in pitch and in time, and the track plays back corrected.
+Tessiture is a pitch-correction plugin for a voice or an instrument that plays one note at a time.
+It records a passage of the track, finds the notes in it and shows them in a piano roll. You then
+move them with the mouse, in pitch and in time, and the track plays back corrected.
 
 ![The Tessiture interface with an analysed take](tessiture.png)
 
@@ -37,33 +37,33 @@ This manual covers how to use the plugin. To build and install it, see the
 
 1. Put Tessiture on the vocal track and open its window.
 2. Click **Capture**, then start playback over the passage to correct.
-3. Stop playback: the notes appear, coloured by how in tune they are.
+3. Stop playback. The notes appear, coloured by how in tune they are.
 4. Choose the **Scale** of the song, then click **Correct all**, or drag the notes one by one.
-5. Play the same passage again: you hear the corrected version.
-6. Save the project: the take and the corrections are stored with it.
+5. Play the same passage again to hear the corrected version.
+6. Save the project. The take and the corrections are stored with it.
 
 ## The window
 
 From top to bottom:
 
 - **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, the state of the take (number of
-  notes, length), then the zoom buttons **–** and **+**, **Show all** and the language switch
+  notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
 - **Edit bar.** The **Scale** (root and type), **Correct all** for pitch, **Quantize** for timing,
   and the **Drift** and **Vibrato** sliders.
 - **Piano roll.** The keyboard on the left, the time ruler at the top, the notes in the middle.
-- **Overview.** The whole take in miniature; the frame shows the visible part.
-- **Help bar.** The colour legend on the left; on the right, the pointer position or a reminder
+- **Overview.** The whole take in miniature. The frame shows the visible part.
+- **Help bar.** The colour legend on the left, and on the right the pointer position or a reminder
   of the available gestures.
 
 Resize the window from its bottom-right corner.
 
 ## Capturing a take
 
-Tessiture does not read the clips of the project directly: it records what goes through the
-track during playback.
+Tessiture does not read the clips of the project directly. It records what goes through the track
+during playback.
 
-1. Click **Capture**. The button turns red: the take is armed.
+1. Click **Capture**. The button turns red and the take is armed.
 2. Start the host's playback over the passage you want. The waveform scrolls during the capture.
 3. Stop playback, or click **Stop**. The analysis starts and the notes appear.
 
@@ -74,62 +74,59 @@ Good to know:
 - **Clear** discards the take and everything done to it.
 - The take is tied to its position in the song. If you move or edit the clip afterwards, capture
   again.
-- Put Tessiture before the track's effects (reverb, delay): it needs the driest possible sound to
-  find the notes.
+- Put Tessiture before the track's effects (reverb, delay), because it needs the driest possible
+  sound to find the notes.
 
 ## Reading the piano roll
 
-Each note is drawn at its exact pitch: a slightly flat note sits slightly below its line.
+Each note is drawn at its exact pitch, so a slightly flat note sits slightly below its line.
 
 - **Thickness** follows the level.
 - **Colour** shows the distance to the nearest exact note:
-  - green: in tune (less than about 8 cents);
-  - amber: slightly off (around 25 cents);
-  - red: out of tune (40 cents and more).
-- **The white curve** shows the pitch at every instant, as it will be heard: vibrato and slides
-  are visible in it.
+  - green: in tune (less than about 8 cents)
+  - amber: slightly off (around 25 cents)
+  - red: out of tune (40 cents and more)
+- **The white curve** shows the pitch at every instant, as it will be heard, vibrato and slides
+  included.
 - **The grey outline** marks the original place of a note you have moved.
 - **The tooltip**, when hovering a note, gives its name, its offset in cents, its length and the
   moves you applied to it.
 - **The blue line** is the host's playhead.
 
-Note names follow Bitwig's convention: middle C is **C3**.
+Note names follow Bitwig's convention, where middle C is **C3**.
 
 ## Correcting pitch
 
 ### Choosing the scale
 
-The two **Scale** lists in the edit bar set the root and the type of scale: chromatic, major,
-minor, harmonic minor, major or minor pentatonic. The notes of the scale are lighter in the grid,
-and every automatic correction aims at those notes. With **Chromatic**, every semitone is
-allowed.
+The two **Scale** lists in the edit bar set the root and the type of scale: chromatic, major, minor,
+harmonic minor, major or minor pentatonic. The notes of the scale are lighter in the grid, and every
+automatic correction aims at those notes. With **Chromatic**, every semitone is allowed.
 
 ### Correcting everything at once
 
-**Correct all** snaps every note to the nearest note of the scale. It is a good starting point:
-listen afterwards, and fix by hand the notes that did not land where they should.
+**Correct all** snaps every note to the nearest note of the scale. It is a good starting point.
+Listen afterwards and fix by hand the notes that did not land where they should.
 
 ### Correcting note by note
 
 | Gesture | Effect |
 |---|---|
-| Drag a note up or down | Transpose it; it lands on an exact note of the scale |
+| Drag a note up or down | Transpose it, landing on an exact note of the scale |
 | Alt + drag | Fine tuning, without snapping |
 | Double-click a note | Snap it to the nearest note of the scale |
 | Right-click, **Snap to the scale** | The same, from the menu |
 | Right-click, **Restore the original** | Undo everything done to this note |
 
-A note can be moved by one octave at most. Transposition keeps the note's length and its timbre:
+A note can be moved by one octave at most. Transposition keeps the note's length and its timbre, so
 the voice does not turn "chipmunk" as it goes up.
 
 ## Drift and vibrato
 
 A sung note is never a straight line. Tessiture separates three things in its curve: its central
-pitch, its **drift** (the note slowly rising or falling) and its **vibrato** (the fast wobble).
-The two sliders set how much of the last two is kept:
-
-- at **100%**, the note stays as it was sung;
-- at **0%**, the drift or the vibrato disappears.
+pitch, its **drift** (the note slowly rising or falling) and its **vibrato** (the fast wobble). The
+two sliders set how much of the last two is kept. At **100%** the note stays as it was sung, and at
+**0%** the drift or the vibrato disappears.
 
 The sliders act on the selected note (click it), or on **all notes** when none is selected (click
 empty space to deselect). The white curve shows the result before you even listen.
@@ -138,79 +135,80 @@ empty space to deselect). The white curve shows the result before you even liste
 
 Dragging a note **left or right** moves it earlier or later, by half a second at most.
 
-- A drag is either a transposition or a time shift: its first movement decides. A note therefore
-  does not slip in time while you tune it, and the other way round.
-- A note surrounded by silence moves whole and keeps its length; the silence around it stretches
-  or shrinks.
-- Notes that touch share their boundaries. A note inside a phrase also moves whole: one
-  neighbour gets longer and the other shorter.
+- A drag is either a transposition or a time shift, and its first movement decides which. A note
+  does not slip in time while you tune it, or change pitch while you move it.
+- A note surrounded by silence moves whole and keeps its length. The silence around it stretches or
+  shrinks.
+- Notes that touch share their boundaries. A note inside a phrase also moves whole, and one
+  neighbour gets longer while the other gets shorter.
 - The tooltip says "earlier by" or "later by" so many milliseconds.
 
 ### The tempo grid
 
-As soon as the host has passed on its tempo, the ruler at the top counts **bars**, and the
-vertical lines follow bars, beats and their subdivisions. While dragging, the start of the note
-lands on the nearest line, or back where it was sung if that is closer. The line the note sits on
-lights up in blue.
+As soon as the host has passed on its tempo, the ruler at the top counts **bars**, and the vertical
+lines follow bars, beats and their subdivisions. While dragging, the start of the note lands on the
+nearest line, or back where it was sung if that is closer. The line the note sits on lights up in
+blue.
 
-- The grid gets finer as you zoom in, down to the sixteenth note: zoom in to place notes more
+- The grid gets finer as you zoom in, down to the sixteenth note, so zoom in to place notes more
   precisely.
 - Hold **Alt** to place the note freely, without snapping.
 - Until the host has given its tempo, the ruler stays in seconds and there is no snapping.
 
 ### Quantizing everything at once
 
-**Quantize** puts the start of every note on the nearest line of the grid currently displayed:
-choose the zoom first, since it sets how fine the grid is.
+**Quantize** puts the start of every note on the nearest line of the grid currently displayed.
+Choose the zoom first, since it sets how fine the grid is.
 
-- **Alt + click** moves each note only halfway to its line. The timing gets tighter but stays
-  human; it is often the better choice on a voice.
+- **Alt + click** moves each note only halfway to its line. The timing gets tighter but stays human,
+  which is often the better choice on a voice.
 - A note more than half a second away from any line is left where it is.
 - **Undo** reverts the whole operation, and each note can still be moved by hand afterwards.
 
 ## Splitting and merging notes
 
-The detection sometimes gets it wrong: two slurred notes are seen as one, or a held note is cut
-in two. The **right-click** menu of a note fixes this.
+The detection sometimes gets it wrong. Two slurred notes are seen as one, or a held note is cut in
+two. The **right-click** menu of a note fixes this.
 
-- **Split here** cuts the note where you clicked. Each half keeps the note's settings and then
-  moves on its own.
-- **Merge with the previous note** / **with the next note** joins two notes less than 150 ms
-  apart. The resulting note takes the pitch of the longer of the two.
+- **Split here** cuts the note where you clicked. Each half keeps the note's settings and then moves
+  on its own.
+- **Merge with the previous note** / **with the next note** joins two notes less than 150 ms apart.
+  The resulting note takes the pitch of the longer of the two.
 
 Splitting or merging does not change the sound until you move something.
 
 ## Listening, comparing, undoing
 
-- **Listening.** Play the captured passage again. Tessiture replaces the sound of the track with
-  the corrected version, only where notes were changed; the rest passes through untouched.
-- **Original.** While this button is lit, you hear the take without the corrections. It is there
-  for comparing; remember to switch it off.
+- **Listening.** Play the captured passage again. Tessiture replaces the sound of the track with the
+  corrected version, only where notes were changed. The rest passes through untouched.
+- **Original.** While this button is lit, you hear the take without the corrections. It is there for
+  comparing, so remember to switch it off.
 - **Undo** reverts the last change, including a split, a merge or a "Correct all". You can undo
   several times in a row.
 
 ## Getting a corrected track
 
-Tessiture corrects during playback. To freeze the result into an audio file, bounce the track in
-the host, taking the signal **after** the devices.
+Tessiture corrects during playback. To freeze the result into an audio file, bounce the track in the
+host, taking the signal **after** the devices.
 
-In Bitwig Studio: a "Pre-Fader" or "Post-Fader" bounce (not "Pre-FX"), or "Bounce in Place".
-Before bouncing, check that:
+In Bitwig Studio, use a "Pre-Fader" or "Post-Fader" bounce (not "Pre-FX"), or "Bounce in Place".
+Check three things before bouncing:
 
-- the bounce covers the captured passage, at the same position;
-- the **Original** button is off;
-- the capture is not armed.
+- The bounce covers the captured passage, at the same position.
+- The **Original** button is off.
+- The capture is not armed.
 
 ## Saving
 
-The take and all the corrections are stored in the host's project, every time the project is
-saved, and restored when it is reopened. Each instance of the plugin keeps its own take: you can
-put one on every track.
+The take and all the corrections are stored in the host's project, every time the project is saved,
+and restored when it is reopened. Each instance of the plugin keeps its own take, so you can put one
+on every track.
 
-- Tessiture tells the host that the project changed after each correction, but whether the host
-  then offers to save depends on the host: when in doubt, **save it yourself** after working.
+- Tessiture tells the host that the project changed after each correction, but whether the host then
+  offers to save depends on the host. When in doubt, **save it yourself** after working.
 - The take uses about 6 MB per minute in the project.
-- If the project is reopened at another sample rate, the take is dropped: capture it again.
+- If the project is reopened at another sample rate, the take is dropped and has to be captured
+  again.
 
 ## Moving around the view
 
@@ -222,7 +220,7 @@ put one on every track.
 | Ctrl + Shift + wheel | Zoom in pitch |
 | Drag empty space | Pan the view |
 | Double-click empty space, or **Show all** | Fit the whole take |
-| **–** and **+** buttons | Zoom out and in on time |
+| **-** and **+** buttons | Zoom out and in on time |
 | Click or drag in the overview | Go there |
 
 ## Gesture cheat sheet
@@ -230,8 +228,8 @@ put one on every track.
 | On a note | Effect |
 |---|---|
 | Click | Select (for the Drift and Vibrato sliders) |
-| Drag ↕ | Transpose, snapping to the scale |
-| Drag ↔ | Move earlier or later, snapping to the tempo grid |
+| Drag up or down | Transpose, snapping to the scale |
+| Drag left or right | Move earlier or later, snapping to the tempo grid |
 | Alt + drag | The same gesture, without snapping |
 | Double-click | Snap to the scale |
 | Right-click | Menu: split, merge, snap, restore the original |
@@ -239,12 +237,12 @@ put one on every track.
 ## Tips for a natural result
 
 - **Correct little.** A green note does not need touching. Start with the red ones.
-- **Keep some vibrato and drift.** Both sliders at 0% give a perfectly straight note, with a
-  "robot" effect. Go down in steps (70%, 50%) and listen.
+- **Keep some vibrato and drift.** Both sliders at 0% give a perfectly straight note, with a "robot"
+  effect. Go down in steps (70%, 50%) and listen.
 - **Prefer small intervals.** Tessiture is made to rescue a slightly wrong note, not to rewrite a
-  melody: beyond two or three semitones the sound degrades.
-- **Check the segmentation before correcting.** A badly cut note corrects badly: split or merge
-  first, transpose afterwards.
+  melody. Beyond two or three semitones the sound degrades.
+- **Check the segmentation before correcting.** A badly cut note corrects badly, so split or merge
+  first and transpose afterwards.
 - **Shift in small amounts.** A few tens of milliseconds are usually enough to put a note back in
   place.
 - **Compare often** with the **Original** button.
@@ -254,19 +252,19 @@ put one on every track.
 **I cannot hear my corrections.** Check that **Original** is off, that playback goes over the
 captured passage, and that the clip has not been moved since the capture.
 
-**No notes appear after the capture.** The capture only starts with the host's playback, and
-there must be signal on the track at that point. Polyphonic material (chords, several voices) is
-not recognised.
+**No notes appear after the capture.** The capture only starts with the host's playback, and there
+must be signal on the track at that point. Polyphonic material (chords, several voices) is not
+recognised.
 
 **The notes are badly cut.** Use **Split here** and **Merge** in the right-click menu.
 
-**The ruler shows seconds, not bars.** The host has not given its tempo to the plugin yet: start
+**The ruler shows seconds, not bars.** The host has not given its tempo to the plugin yet. Start
 playback for a moment.
 
 **The grid lines do not match the host's.** The grid assumes a constant tempo and time signature
-over the take; it does not follow tempo automation.
+over the take and does not follow tempo automation.
 
-**Can I use it on several tracks?** Yes: each instance of the plugin has its own take and its own
+**Can I use it on several tracks?** Yes. Each instance of the plugin has its own take and its own
 corrections, all saved with the project.
 
 **How do I change the language?** With the **FR** / **EN** button at the top right. The choice is
@@ -274,17 +272,16 @@ saved with the project.
 
 ## Compatible hosts and systems
 
-Tessiture is a CLAP and VST3 plugin, so in principle it runs in any host that loads one of
-these formats. **Only the CLAP build in Bitwig Studio on Linux has actually been tried**:
-everything else below follows from the formats each host accepts, and still has to be checked.
-Reports are welcome.
+Tessiture is a CLAP and VST3 plugin, so in principle it runs in any host that loads one of these
+formats. **Only the CLAP build in Bitwig Studio on Linux has actually been tried**. Everything else
+below follows from the formats each host accepts and still has to be checked. Reports are welcome.
 
 **Operating systems**
 
-- **Linux x86-64**: the only system tested. X11 or XWayland is required.
-- **Windows and macOS**: the framework the plugin is built on (nih-plug) supports them and the
+- **Linux x86-64** is the only system tested. X11 or XWayland is required.
+- **Windows and macOS** are supported by the framework the plugin is built on (nih-plug), and the
   code has nothing specific to Linux, but it has never been built or run there. It has to be
-  compiled on each system; on macOS the plugin also has to be signed to load without a warning.
+  compiled on each system. On macOS the plugin also has to be signed to load without a warning.
 
 **Hosts that should work**
 
@@ -310,15 +307,14 @@ Reports are welcome.
   provides it, but it is the first thing to check in a new host.
 - **The tempo**, optionally. Without it the ruler stays in seconds and notes do not snap to the
   grid.
-- Nothing else: Tessiture works by capture, so it needs no special integration such as ARA.
+- Nothing else. Tessiture works by capture, so it needs no special integration such as ARA.
 
 ## Known limitations
 
-- One note at a time: no chords, no polyphony.
-- Detection range: about 65 Hz to 1100 Hz (from the low C of a bass to a soprano's high C).
-- A corrected note is played in mono on every channel; the rest of the track keeps its stereo
-  image.
-- The take is kept as 16-bit: that is what you hear in corrected notes.
+- One note at a time, so no chords and no polyphony.
+- The detection range is about 65 Hz to 1100 Hz (from the low C of a bass to a soprano's high C).
+- A corrected note is played in mono on every channel. The rest of the track keeps its stereo image.
+- The take is kept as 16-bit, and that is what you hear in corrected notes.
 - The overview shows the waveform of the original take, not of the shifted notes.
-- The plugin is young: the quality of the correction has mostly been measured on synthetic
+- The plugin is young, and the quality of the correction has mostly been measured on synthetic
   sounds. Feedback on real voices is welcome.

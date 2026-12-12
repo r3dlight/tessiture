@@ -14,5 +14,5 @@ build() { # file language title footer
     rm html/.footer
     echo "docs/html/$1.html"
 }
-build MANUAL en "Tessiture — user manual" "Tessiture $version · r3dlight · GPL-3.0"
-build MANUEL.fr fr "Tessiture — manuel d'utilisation" "Tessiture $version · r3dlight · GPL-3.0"
+build MANUAL en "Tessiture user manual" "Tessiture $version · r3dlight · GPL-3.0"
+build MANUEL.fr fr "Manuel d'utilisation de Tessiture" "Tessiture $version · r3dlight · GPL-3.0"
