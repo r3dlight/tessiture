@@ -11,8 +11,8 @@ rejouée corrigée.
 
 ![L'interface de Tessiture avec une prise analysée](tessiture.fr.png)
 
-Ce manuel décrit l'utilisation du plugin. Pour le compiler et l'installer, voyez le
-[README](../README.fr.md#installation).
+Ce manuel décrit l'utilisation du plugin. Pour l'installer ou le compiler, voyez le
+[README](https://github.com/r3dlight/tessiture/blob/main/README.fr.md#installation).
 
 ## Sommaire
 

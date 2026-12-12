@@ -10,8 +10,8 @@ move them with the mouse, in pitch and in time, and the track plays back correct
 
 ![The Tessiture interface with an analysed take](tessiture.png)
 
-This manual covers how to use the plugin. To build and install it, see the
-[README](../README.md#installation).
+This manual covers how to use the plugin. To install it, or to build it, see the
+[README](https://github.com/r3dlight/tessiture#installation).
 
 ## Contents
 

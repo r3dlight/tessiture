@@ -107,7 +107,23 @@ below follows from the formats each host accepts and still has to be checked. Re
 
 ## Installation
 
-There are no published binaries yet, so you have to build from source.
+### From a release
+
+Each release on the [releases page](https://github.com/r3dlight/tessiture/releases/latest) carries
+an archive for Linux x86-64, built on Ubuntu 22.04, with both plugins, an installation script and
+the manuals. Download it, then:
+
+```sh
+tar xzf Tessiture-*-linux-x86_64.tar.gz
+cd Tessiture-*-linux-x86_64
+./install.sh
+```
+
+The script copies the CLAP plugin to `~/.clap`. For a host that only supports VST3, run
+`./install.sh vst3` instead, which copies the VST3 plugin to `~/.vst3`. `./install.sh uninstall`
+removes both. Then rescan the plugins in the host. The plugin needs X11 or XWayland, and OpenGL.
+
+The rest of this section is about building from source.
 
 ### Requirements
 
@@ -377,9 +393,14 @@ clap-validator validate target/bundled/Tessiture.clap --only-failed --exclude st
 
 `.github/workflows/ci.yml` runs on every push and pull request, on Linux x86-64. It checks the
 formatting and the lints, runs the tests, bundles the plugins, validates the CLAP build and uploads
-an archive with both plugins, the licence, the READMEs and the HTML manuals. Pushing a tag such as
-`v0.1.0`, which must match the version in `Cargo.toml`, also creates a draft release with that
-archive, to be reviewed and published by hand.
+an archive with both plugins, the installation script, the licence, the READMEs and the HTML
+manuals. Pushing a tag such as `v0.1.0`, which must match the version in `Cargo.toml`, also
+publishes a release with that archive and its checksum:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ### Working on the interface without a host
 
@@ -416,13 +437,9 @@ Before a first release:
 - Fill in the project URL and the contact in `src/lib.rs` (`URL`, `EMAIL`). The vendor (`r3dlight`)
   and the CLAP identifier (`org.r3dlight.tessiture`) are set. The identifier must not change any
   more, or existing projects will no longer find the plugin.
-- Publish the repository, then point the "README" link of the manuals to the project page and
-  rebuild the HTML pages.
 - Try the plugin in several hosts, and try the VST3 build, which nobody has loaded yet.
 - Tune the detection thresholds and listen to the corrections on more voices. So far the quality has
   been measured on synthetic signals and on two takes of one male voice.
-- Publish binaries, so that users do not have to compile. The CI already builds the archive, see
-  [Continuous integration](#continuous-integration).
 
 Ideas for later:
 

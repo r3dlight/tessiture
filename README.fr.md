@@ -111,7 +111,24 @@ retours sont bienvenus.
 
 ## Installation
 
-Il n'y a pas encore de binaires publiés, il faut donc compiler.
+### Depuis une publication
+
+Chaque version de la [page des publications](https://github.com/r3dlight/tessiture/releases/latest)
+propose une archive pour Linux x86-64, compilée sous Ubuntu 22.04, avec les deux plugins, un script
+d'installation et les manuels. Téléchargez-la, puis :
+
+```sh
+tar xzf Tessiture-*-linux-x86_64.tar.gz
+cd Tessiture-*-linux-x86_64
+./install.sh
+```
+
+Le script copie le plugin CLAP dans `~/.clap`. Pour un hôte qui ne gère que le VST3, lancez plutôt
+`./install.sh vst3`, qui copie le plugin VST3 dans `~/.vst3`. `./install.sh uninstall` retire les
+deux. Relancez ensuite le scan des plugins dans l'hôte. Le plugin a besoin de X11 ou XWayland, et
+d'OpenGL.
+
+La suite de cette section concerne la compilation depuis les sources.
 
 ### Prérequis
 
@@ -391,10 +408,15 @@ clap-validator validate target/bundled/Tessiture.clap --only-failed --exclude st
 
 `.github/workflows/ci.yml` s'exécute à chaque push et à chaque pull request, sous Linux x86-64. Il
 vérifie la mise en forme et les avertissements, lance les tests, crée les plugins, valide la version
-CLAP et met à disposition une archive contenant les deux plugins, la licence, les README et les
-manuels HTML. Pousser une étiquette comme `v0.1.0`, qui doit correspondre à la version de
-`Cargo.toml`, crée en plus un brouillon de publication avec cette archive, à relire et à publier à
-la main.
+CLAP et met à disposition une archive contenant les deux plugins, le script d'installation, la
+licence, les README et les manuels HTML. Pousser une étiquette comme `v0.1.0`, qui doit
+correspondre à la version de `Cargo.toml`, publie en plus une version avec cette archive et sa somme
+de contrôle :
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ### Mettre au point l'interface sans hôte
 
@@ -431,14 +453,10 @@ Avant une première publication :
 - Renseigner l'adresse du projet et le contact dans `src/lib.rs` (`URL`, `EMAIL`). L'éditeur
   (`r3dlight`) et l'identifiant CLAP (`org.r3dlight.tessiture`) sont fixés. L'identifiant ne doit
   plus changer, sinon les projets existants ne retrouvent plus le plugin.
-- Publier le dépôt, puis faire pointer le lien « README » des manuels vers la page du projet et
-  régénérer les pages HTML.
 - Essayer le plugin dans plusieurs hôtes, ainsi que la version VST3, que personne n'a encore
   chargée.
 - Régler les seuils de détection et écouter les corrections sur d'autres voix. La qualité n'a été
   mesurée jusqu'ici que sur des signaux de synthèse et sur deux prises d'une voix d'homme.
-- Publier des binaires, pour éviter aux utilisateurs de compiler. La CI construit déjà l'archive,
-  voir [Intégration continue](#intégration-continue).
 
 Idées pour la suite :
 

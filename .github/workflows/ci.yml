@@ -80,7 +80,8 @@ jobs:
           name="Tessiture-$version-linux-x86_64"
           mkdir -p "dist/$name/manual"
           cp -r target/bundled/Tessiture.clap target/bundled/Tessiture.vst3 "dist/$name/"
-          cp LICENSE README.md README.fr.md "dist/$name/"
+          cp LICENSE README.md README.fr.md packaging/install.sh "dist/$name/"
+          chmod +x "dist/$name/install.sh"
           cp docs/html/*.html "dist/$name/manual/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
@@ -102,7 +103,7 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$VERSION"
 
   release:
-    name: Draft a release
+    name: Publish a release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-22.04
@@ -114,8 +115,36 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create the draft release
+      - name: Write the installation notes
+        run: |
+          archive=$(basename dist/*.tar.gz)
+          cat > notes.md <<EOF
+          ## Installing
+
+          For Linux x86-64, built on Ubuntu 22.04. Download \`$archive\` below, then:
+
+          \`\`\`sh
+          tar xzf $archive
+          cd ${archive%.tar.gz}
+          ./install.sh
+          \`\`\`
+
+          This copies the CLAP plugin to \`~/.clap\`. For a host that only supports VST3, run
+          \`./install.sh vst3\` instead. Then rescan the plugins in the host. The user manual is in
+          the \`manual\` folder, in English and in French.
+
+          To check the download: \`sha256sum -c $archive.sha256\`
+          EOF
+
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "Tessiture $GITHUB_REF_NAME"
+        # Running the job again for the same tag replaces the files instead of failing.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes \
+              --notes-file notes.md --title "Tessiture $GITHUB_REF_NAME"
+          fi

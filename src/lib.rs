@@ -120,7 +120,7 @@ impl Default for Tessiture {
 impl Plugin for Tessiture {
     const NAME: &'static str = "Tessiture";
     const VENDOR: &'static str = "r3dlight";
-    const URL: &'static str = "";
+    const URL: &'static str = "https://github.com/r3dlight/tessiture";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
