@@ -174,8 +174,8 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 
 | Gesture | Effect |
 |---|---|
-| Click a note | Select it (clicking empty space deselects) |
-| Drag a note up or down | Transpose it, landing on an exact note of the scale |
+| Click a note | Select it and hear it alone, when the transport is stopped (clicking empty space deselects and silences it) |
+| Drag a note up or down | Transpose it, landing on an exact note of the scale. The note is played again at each new pitch |
 | Alt + drag | Fine tuning, without snapping |
 | Drag a note left or right | Move it earlier or later, up to half a second, with its start snapping to the tempo grid |
 | Alt + drag left or right | Move it freely, without snapping to the grid |

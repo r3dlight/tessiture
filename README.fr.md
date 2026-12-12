@@ -180,8 +180,8 @@ l'apparence se règle dans `docs/manual.css`).
 
 | Geste | Effet |
 |---|---|
-| Clic sur une note | La sélectionner (un clic dans le vide désélectionne) |
-| Glisser une note vers le haut ou le bas | La transposer, en la posant sur une note juste de la gamme |
+| Clic sur une note | La sélectionner et l'entendre seule, transport à l'arrêt (un clic dans le vide désélectionne et la fait taire) |
+| Glisser une note vers le haut ou le bas | La transposer, en la posant sur une note juste de la gamme. La note est rejouée à chaque nouvelle hauteur |
 | Alt + glisser | Réglage fin, sans aimantation |
 | Glisser une note vers la gauche ou la droite | L'avancer ou la retarder, jusqu'à une demi-seconde, avec aimantation de son début sur la grille de tempo |
 | Alt + glisser vers la gauche ou la droite | La placer librement, sans aimantation sur la grille |

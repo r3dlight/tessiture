@@ -13,7 +13,7 @@ pub mod persist;
 pub mod scale;
 pub mod shift;
 
-use capture::{CaptureBuffer, Shared, MAX_CAPTURE_SECONDS};
+use capture::{AuditionPlayer, CaptureBuffer, Shared, MAX_CAPTURE_SECONDS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::atomic::Ordering;
@@ -25,6 +25,8 @@ pub struct Tessiture {
     /// Copy of the current buffer for the audio thread, which never takes a lock.
     capture: Arc<CaptureBuffer>,
     capturing: bool,
+    /// Plays the note the user clicks or drags, while the transport is stopped.
+    audition: AuditionPlayer,
 }
 
 #[derive(Params)]
@@ -54,6 +56,8 @@ pub enum Task {
     Analyze,
     /// Recomputes the playback after a note was moved.
     Render,
+    /// Prepares the note the user wants to hear alone.
+    Audition,
 }
 
 impl Default for Tessiture {
@@ -113,6 +117,7 @@ impl Default for Tessiture {
             shared,
             capture,
             capturing: false,
+            audition: AuditionPlayer::default(),
         }
     }
 }
@@ -149,6 +154,7 @@ impl Plugin for Tessiture {
         Box::new(move |task| match task {
             Task::Analyze => shared.analyze_capture(),
             Task::Render => shared.render(),
+            Task::Audition => shared.audition(),
         })
     }
 
@@ -259,7 +265,24 @@ impl Plugin for Tessiture {
             }
         }
 
-        ProcessStatus::Normal
+        // The note clicked or dragged in the interface, on top of whatever passes through.
+        if let Some(audition) = self.shared.audition.try_lock() {
+            self.audition
+                .process(&audition, playing || self.capturing, buffer.as_slice());
+        }
+
+        // With a take loaded, the host must keep calling even when the input is silent and the
+        // transport stopped: a clicked note has to be heard at once.
+        let has_take = self
+            .shared
+            .analysis
+            .try_lock()
+            .is_none_or(|analysis| analysis.is_some());
+        if has_take {
+            ProcessStatus::KeepAlive
+        } else {
+            ProcessStatus::Normal
+        }
     }
 }
 

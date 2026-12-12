@@ -125,6 +125,13 @@ the way.
 | Right-click, **Snap to the scale** | The same, from the menu |
 | Right-click, **Restore the original** | Undo everything done to this note |
 
+### Hearing a note
+
+While the transport is stopped, pressing the mouse button on a note plays it alone, as it sounds
+with its corrections. While you drag it up or down, it is played again at each new pitch, so you
+can choose by ear. At most two seconds of a long note are played. Clicking empty space silences it,
+and so does starting the transport, since the note is then heard in its place in the song.
+
 A note can be moved by one octave at most. Transposition keeps the note's length and its timbre, so
 the voice does not turn "chipmunk" as it goes up.
 

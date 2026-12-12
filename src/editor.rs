@@ -214,6 +214,10 @@ struct NoteDrag {
     /// Time offset of the note and pointer position when the gesture started.
     origin_time: f32,
     pressed: Pos2,
+    /// Transposition last played, and when, so that a free drag does not restart the note on
+    /// every frame.
+    heard: f32,
+    heard_at: f64,
     /// Direction of the gesture, set by its first movement: a note is either transposed or shifted
     /// in time, not both at once.
     axis: Option<DragAxis>,
@@ -252,6 +256,15 @@ impl State {
             anchor: grid.beats_at(start),
             ..grid
         })
+    }
+
+    /// Plays a note alone, as it sounds now. Only while the transport is stopped: during playback
+    /// the note is already heard in its place.
+    fn audition(&self, note: usize) {
+        if !self.shared.playing.load(Ordering::Relaxed) {
+            self.shared.request_audition(note);
+            self.executor.execute_background(Task::Audition);
+        }
     }
 
     /// Asks for the playback to be recomputed after a change.
@@ -964,6 +977,13 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     cursor
 }
 
+/// Zoom factor for one notch of the wheel, and the travel of a touchpad counted as one notch.
+const ZOOM_PER_NOTCH: f32 = 1.25;
+const WHEEL_NOTCH_POINTS: f32 = 40.0;
+
+/// Shortest time between two replays of a note dragged without snapping, in seconds.
+const FREE_AUDITION_SECONDS: f64 = 0.18;
+
 /// Note under the position (time, pitch), taking the moves into account.
 fn note_at(analysis: &Analysis, shifts: &[f32], t: f32, pitch: f32) -> Option<usize> {
     analysis.notes.iter().zip(shifts).position(|(note, &shift)| {
@@ -996,17 +1016,27 @@ fn edit_notes(
             view.pitch_at(area, p.y),
         )
     };
-    let (press, latest, alt) = ui.input(|input| {
+    let (press, latest, alt, just_pressed, now) = ui.input(|input| {
         (
             input.pointer.press_origin(),
             input.pointer.latest_pos(),
             input.modifiers.alt,
+            input.pointer.primary_pressed(),
+            input.time,
         )
     });
     let pressed_note = press
         .filter(|p| area.contains(*p))
         .map(locate)
         .and_then(|(t, pitch)| note_at(analysis, shifts, t, pitch));
+
+    // Pressing the button on a note plays it; in empty space, it silences the last one.
+    if just_pressed && response.is_pointer_button_down_on() {
+        match pressed_note {
+            Some(note) => state.audition(note),
+            None => state.shared.stop_audition(),
+        }
+    }
 
     if response.drag_started_by(egui::PointerButton::Primary) {
         if let (Some(note), Some(origin)) = (pressed_note, press) {
@@ -1018,6 +1048,8 @@ fn edit_notes(
                 grabbed_at: view.pitch_at(area, origin.y),
                 origin_time: state.shared.edits.lock().note(note).time,
                 pressed: origin,
+                heard: shifts[note],
+                heard_at: now,
                 axis: None,
             });
         }
@@ -1073,10 +1105,22 @@ fn edit_notes(
                 None => {}
             }
         }
-        if !response.dragged() {
+        // The note is played again at each new pitch: at once when it lands on a note of the
+        // scale, a few times per second when it moves freely.
+        let (index, released) = (drag.note, !response.dragged());
+        let pause = if alt && !released { FREE_AUDITION_SECONDS } else { 0.0 };
+        let replay = shifts[index] != drag.heard && now - drag.heard_at >= pause;
+        if replay {
+            drag.heard = shifts[index];
+            drag.heard_at = now;
+        }
+        if released {
             state.drag = None;
             state.shared.discard_unchanged_undo();
             state.render();
+        }
+        if replay {
+            state.audition(index);
         }
         return true;
     }
@@ -1109,6 +1153,7 @@ fn edit_notes(
             state.shared.set_shift(index, shift);
             state.shared.discard_unchanged_undo();
             state.render();
+            state.audition(index);
         }
         return true;
     }
@@ -1200,10 +1245,31 @@ fn navigate(ui: &egui::Ui, response: &egui::Response, area: Rect, view: &mut Vie
     let Some(pointer) = response.hover_pos() else {
         return;
     };
-    let (scroll, zoom, shift) =
-        ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta(), input.modifiers.shift));
+    // The zoom is read from the wheel events themselves, each with the modifiers the windowing
+    // system attached to it. The zoom egui derives from them drops Ctrl + Shift + wheel (Shift
+    // turns the wheel sideways before the zoom is measured) and depends on key events, which a
+    // plugin window without keyboard focus does not receive.
+    let (scroll, notches, shift) = ui.input(|input| {
+        let mut notches = 0.0;
+        let mut shift = input.modifiers.shift;
+        for event in &input.events {
+            if let egui::Event::MouseWheel { unit, delta, modifiers } = event {
+                if modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                    let travel = if delta.y != 0.0 { delta.y } else { delta.x };
+                    notches += match unit {
+                        egui::MouseWheelUnit::Line => travel,
+                        egui::MouseWheelUnit::Point => travel / WHEEL_NOTCH_POINTS,
+                        egui::MouseWheelUnit::Page => travel * 4.0,
+                    };
+                    shift = modifiers.shift;
+                }
+            }
+        }
+        (input.smooth_scroll_delta, notches, shift)
+    });
     view.t0 -= scroll.x / area.width() * view.t_span;
     view.p0 += scroll.y / area.height() * view.p_span;
+    let zoom = ZOOM_PER_NOTCH.powf(notches.clamp(-8.0, 8.0));
     if zoom != 1.0 {
         // Zoom around the pointer.
         if shift {

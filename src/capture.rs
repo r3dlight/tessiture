@@ -248,6 +248,112 @@ impl Playback {
     }
 }
 
+/// Longest sound played when a note is clicked or dragged, in seconds.
+const MAX_AUDITION_SECONDS: f32 = 2.0;
+/// Fade at both ends of that sound, and from one sound to the next, in seconds.
+const AUDITION_FADE_SECONDS: f32 = 0.008;
+
+/// A note played alone while the transport is stopped, so that the user hears what they click or
+/// drag.
+#[derive(Default)]
+pub struct Audition {
+    /// The sound, channel by channel, already faded at both ends; empty for silence.
+    pub channels: Vec<Vec<f32>>,
+    /// The sound this one replaced, which the audio thread fades out from where it was.
+    pub previous: Vec<Vec<f32>>,
+    /// Changes with every new sound: the audio thread starts it from the first sample.
+    pub serial: u64,
+    /// Length of the fade from the previous sound, in samples.
+    pub fade: usize,
+}
+
+/// Where the audio thread is in the [`Audition`]. It owns no buffer, so nothing is freed on the
+/// audio thread.
+#[derive(Default)]
+pub struct AuditionPlayer {
+    serial: u64,
+    cursor: usize,
+    /// Position in the previous sound, and what is left of its fade-out.
+    tail: usize,
+    tail_left: usize,
+    /// Goes down to zero when the transport starts, so that the sound stops without a click.
+    gain: f32,
+}
+
+impl AuditionPlayer {
+    /// Adds the sound to a block. `playing` is the state of the transport: the note is only heard
+    /// while it is stopped.
+    pub fn process(&mut self, audition: &Audition, playing: bool, channels: &mut [&mut [f32]]) {
+        if audition.serial != self.serial {
+            self.serial = audition.serial;
+            self.tail = self.cursor;
+            self.tail_left = audition.fade;
+            self.cursor = 0;
+            self.gain = if playing { 0.0 } else { 1.0 };
+        }
+        let length = audition.channels.first().map_or(0, Vec::len);
+        let previous = audition.previous.first().map_or(0, Vec::len);
+        if playing && self.gain <= 0.0 {
+            // Cut off by the transport: nothing more to play from this sound.
+            self.cursor = length;
+            self.tail_left = 0;
+        }
+        if self.cursor >= length && (self.tail_left == 0 || self.tail >= previous) {
+            return;
+        }
+        let fade = audition.fade.max(1) as f32;
+        let step = 1.0 / fade;
+        let block = channels.first().map_or(0, |channel| channel.len());
+        let outputs = channels.len();
+        let pick = |sound: &[Vec<f32>], at: usize, number: usize| -> f32 {
+            let (Some(left), Some(right)) = (sound.first(), sound.last()) else {
+                return 0.0;
+            };
+            let (left, right) = (
+                left.get(at).copied().unwrap_or(0.0),
+                right.get(at).copied().unwrap_or(0.0),
+            );
+            // A stereo note on a mono track is mixed down; a mono note goes to every channel.
+            if outputs == 1 {
+                (left + right) * 0.5
+            } else if number == 0 {
+                left
+            } else {
+                right
+            }
+        };
+        for slot in 0..block {
+            self.gain = if playing {
+                (self.gain - step).max(0.0)
+            } else {
+                (self.gain + step).min(1.0)
+            };
+            let tail_gain = if self.tail_left > 0 && self.tail < previous {
+                self.tail_left as f32 / fade
+            } else {
+                0.0
+            };
+            for (number, channel) in channels.iter_mut().enumerate() {
+                let mut sample = 0.0;
+                if self.cursor < length {
+                    sample += pick(&audition.channels, self.cursor, number);
+                }
+                if tail_gain > 0.0 {
+                    sample += tail_gain * pick(&audition.previous, self.tail, number);
+                }
+                channel[slot] += self.gain * sample;
+            }
+            if self.cursor < length {
+                self.cursor += 1;
+            }
+            if self.tail_left > 0 {
+                self.tail_left -= 1;
+                self.tail += 1;
+            }
+        }
+    }
+}
+
 pub struct Shared {
     /// The current buffer; it is replaced when the host changes the sample rate.
     pub capture: Mutex<Arc<CaptureBuffer>>,
@@ -271,6 +377,10 @@ pub struct Shared {
     pub listen_original: AtomicBool,
     /// Last groups of notes rendered, with the edits that produced them.
     shifted: Mutex<Vec<(shift::Group, Vec<NoteEdit>, Segment)>>,
+    /// The note the user wants to hear, until the background task has prepared it.
+    audition_wanted: Mutex<Option<usize>>,
+    /// The audio thread only accesses it through `try_lock`.
+    pub audition: Mutex<Audition>,
 }
 
 impl Default for Shared {
@@ -296,6 +406,8 @@ impl Shared {
             playback: Mutex::new(Playback::default()),
             listen_original: AtomicBool::new(false),
             shifted: Mutex::new(Vec::new()),
+            audition_wanted: Mutex::new(None),
+            audition: Mutex::new(Audition::default()),
         }
     }
 
@@ -437,6 +549,7 @@ impl Shared {
         // The old buffer is freed here, outside the lock the audio thread tries to take.
         let previous = std::mem::take(&mut *self.playback.lock());
         drop(previous);
+        self.stop_audition();
     }
 
     /// Notes of the current take.
@@ -702,6 +815,75 @@ impl Shared {
         }
     }
 
+    /// Asks for note `note` to be played alone, as it is heard with the current edits. The sound is
+    /// prepared by [`audition`](Self::audition), off the audio thread.
+    pub fn request_audition(&self, note: usize) {
+        *self.audition_wanted.lock() = Some(note);
+    }
+
+    /// Stops the note being played alone.
+    pub fn stop_audition(&self) {
+        *self.audition_wanted.lock() = None;
+        self.publish_audition(Vec::new(), 1);
+    }
+
+    /// Prepares the last note asked for with [`request_audition`](Self::request_audition) and hands
+    /// it to the audio thread. Requests that piled up meanwhile are dropped: only the last one is
+    /// worth hearing. Call it off the audio thread.
+    pub fn audition(&self) {
+        let Some(index) = self.audition_wanted.lock().take() else {
+            return;
+        };
+        // The note is cut out of what the transport would play, so it sounds exactly the same.
+        self.render();
+        let Some(analysis) = self.analysis.lock().clone() else {
+            return;
+        };
+        let Some(note) = analysis.notes.get(index) else {
+            return;
+        };
+        let edits: Vec<NoteEdit> = {
+            let edits = self.edits.lock();
+            (0..analysis.notes.len()).map(|index| edits.note(index)).collect()
+        };
+        let map = shift::TimeMap::new(&analysis, &edits);
+        let (start, end) = shift::note_span(&analysis, note);
+        let from = map.forward(start as f64).round().max(0.0) as usize;
+        let to = map.forward(end as f64).round().max(0.0) as usize;
+        let longest = (MAX_AUDITION_SECONDS * analysis.sample_rate) as usize;
+        let fade = ((AUDITION_FADE_SECONDS * analysis.sample_rate) as usize).max(1);
+        let cut = |channel: &[f32]| -> Vec<f32> {
+            let to = to.min(from + longest).min(channel.len());
+            let mut sound = channel[from.min(to)..to].to_vec();
+            let length = sound.len();
+            for (at, sample) in sound.iter_mut().enumerate() {
+                *sample *= (at.min(length - 1 - at) as f32 / fade as f32).min(1.0);
+            }
+            sound
+        };
+        let channels: Vec<Vec<f32>> = {
+            let playback = self.playback.lock();
+            if playback.wet.is_empty() {
+                analysis.channels().into_iter().map(cut).collect()
+            } else {
+                playback.wet.iter().map(|channel| cut(channel)).collect()
+            }
+        };
+        self.publish_audition(channels, fade);
+    }
+
+    fn publish_audition(&self, channels: Vec<Vec<f32>>, fade: usize) {
+        let dropped = {
+            let mut audition = self.audition.lock();
+            let replaced = std::mem::replace(&mut audition.channels, channels);
+            audition.fade = fade.max(audition.fade);
+            audition.serial = audition.serial.wrapping_add(1);
+            std::mem::replace(&mut audition.previous, replaced)
+        };
+        // Freed here, outside the lock the audio thread tries to take.
+        drop(dropped);
+    }
+
     /// Replaces the take with a synthetic melody.
     pub fn load_demo(&self) {
         let rate = 48_000.0;
@@ -958,6 +1140,105 @@ mod tests {
         let analysis = shared.analysis.lock().clone().unwrap();
         assert_eq!(analysis.notes.len(), 3);
         (shared, analysis)
+    }
+
+    /// One second of what the audio thread adds to a silent track for the current audition.
+    fn hear(shared: &Shared, player: &mut AuditionPlayer, playing: bool) -> Vec<f32> {
+        let mut output = vec![0.0f32; 48_000];
+        let audition = shared.audition.lock();
+        for block in output.chunks_mut(512) {
+            player.process(&audition, playing, &mut [block]);
+        }
+        output
+    }
+
+    #[test]
+    fn a_clicked_note_is_heard_alone_as_it_sounds() {
+        let (shared, analysis) = three_notes();
+        let mut player = AuditionPlayer::default();
+        let silent = |sound: &[f32]| sound.iter().all(|&sample| sample == 0.0);
+
+        // Nothing was asked for.
+        shared.audition();
+        assert!(silent(&hear(&shared, &mut player, false)));
+
+        // An untouched note is the take itself, faded at both ends, then silence.
+        let (start, end) = shift::note_span(&analysis, &analysis.notes[1]);
+        let length = end - start;
+        shared.request_audition(1);
+        shared.audition();
+        let heard = hear(&shared, &mut player, false);
+        assert_eq!(
+            heard[1_000..length - 1_000],
+            analysis.samples[start + 1_000..end - 1_000]
+        );
+        assert!(heard[0].abs() < 1e-6 && silent(&heard[length..]));
+
+        // Once moved, it is heard at its new pitch.
+        shared.set_shift(1, 2.0);
+        shared.request_audition(1);
+        shared.audition();
+        let heard = hear(&shared, &mut player, false);
+        let notes = crate::analysis::analyze(&heard[..length], analysis.sample_rate, 0).notes;
+        assert_eq!(notes.len(), 1);
+        let moved = notes[0].pitch - analysis.notes[1].pitch;
+        assert!((moved - 2.0).abs() < 0.1, "heard {moved} semitones higher");
+
+        // While the transport plays, the note is already heard in its place.
+        shared.request_audition(1);
+        shared.audition();
+        assert!(silent(&hear(&shared, &mut player, true)));
+
+        // A new take silences it.
+        shared.request_audition(1);
+        shared.audition();
+        shared.clear();
+        assert!(silent(&hear(&shared, &mut player, false)));
+    }
+
+    #[test]
+    fn replacing_or_stopping_a_heard_note_does_not_click() {
+        let (shared, _) = three_notes();
+        let mut player = AuditionPlayer::default();
+        let steepest = |sound: &[f32]| {
+            sound
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f32::max)
+        };
+        let play = |shared: &Shared, player: &mut AuditionPlayer, playing: bool| {
+            let mut output = vec![0.0f32; 4_096];
+            let audition = shared.audition.lock();
+            player.process(&audition, playing, &mut [&mut output]);
+            output
+        };
+
+        shared.request_audition(1);
+        shared.audition();
+        let mut heard = play(&shared, &mut player, false);
+        let usual = steepest(&heard[1_000..]);
+
+        // The same note asked again in the middle of the first, then another, then silence, then
+        // the transport starting: each time the sound in progress fades away.
+        shared.request_audition(1);
+        shared.audition();
+        heard.extend(play(&shared, &mut player, false));
+        shared.request_audition(2);
+        shared.audition();
+        heard.extend(play(&shared, &mut player, false));
+        shared.stop_audition();
+        heard.extend(play(&shared, &mut player, false));
+        assert!(heard[3 * 4_096 + 1_000..].iter().all(|&sample| sample == 0.0));
+        shared.request_audition(0);
+        shared.audition();
+        heard.extend(play(&shared, &mut player, false));
+        heard.extend(play(&shared, &mut player, true));
+        assert!(heard[5 * 4_096 + 1_000..].iter().all(|&sample| sample == 0.0));
+        let worst = steepest(&heard);
+        assert!(
+            worst < usual * 2.5,
+            "jump of {worst} against {usual} in the note itself"
+        );
     }
 
     #[test]

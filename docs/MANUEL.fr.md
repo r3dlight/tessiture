@@ -130,6 +130,14 @@ deux clics à 50 % les amènent aux trois quarts du chemin.
 | Clic droit, **Caler sur la gamme** | Même chose, depuis le menu |
 | Clic droit, **Remettre comme à l'origine** | Annuler tout ce qui a été fait sur cette note |
 
+### Entendre une note
+
+Quand le transport est à l'arrêt, appuyer sur une note avec la souris la joue seule, telle qu'elle
+sonne avec ses corrections. Pendant que vous la glissez vers le haut ou le bas, elle est rejouée à
+chaque nouvelle hauteur, ce qui permet de choisir à l'oreille. Une note longue est jouée pendant
+deux secondes au plus. Un clic dans le vide la fait taire, et le démarrage du transport aussi,
+puisque la note s'entend alors à sa place dans le morceau.
+
 Une note peut être déplacée d'une octave au plus. La transposition conserve la durée de la note et
 son timbre, et la voix ne devient pas « nasillarde » en montant.
 
