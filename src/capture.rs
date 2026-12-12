@@ -595,6 +595,32 @@ impl Shared {
         }
     }
 
+    /// Pose le début de chaque note sur la ligne de grille la plus proche. `grid` est exprimée
+    /// dans le temps de la prise, `step` est le pas de la grille en noires et `strength` la part
+    /// du chemin parcourue (1 = sur la ligne, 0,5 = à mi-chemin). Une note trop loin de toute
+    /// ligne garde son décalage.
+    pub fn quantize_all(&self, analysis: &Analysis, grid: Tempo, step: f64, strength: f32) {
+        // Plus petit décalage non nul. La frontière entre deux notes liées suit la seconde
+        // seulement si celle-ci est décalée : une note liée déjà en place reçoit ce décalage
+        // inaudible pour ne pas être entraînée par celle qui la précède.
+        const PINNED: f32 = 0.0002;
+        let mut edits = self.edits.lock();
+        let mut previous_end = f32::NEG_INFINITY;
+        for (time, note) in edits.time.iter_mut().zip(&analysis.notes) {
+            let start = analysis.frame_time(note.start);
+            let tied = start - previous_end < shift::TIED_SECONDS;
+            previous_end = analysis.frame_time(note.end);
+            let mut offset = (grid.nearest(start as f64, step) as f32 - start) * strength;
+            if offset.abs() > MAX_TIME_SHIFT {
+                continue;
+            }
+            if offset.abs() < PINNED {
+                offset = if tied { PINNED } else { 0.0 };
+            }
+            *time = offset;
+        }
+    }
+
     /// Recalcule ce que joue le thread audio d'après les déplacements en cours. À appeler hors du
     /// thread audio.
     pub fn render(&self) {
@@ -862,6 +888,46 @@ mod tests {
         let analysis = shared.analysis.lock().clone().unwrap();
         assert_eq!(analysis.notes.len(), 3);
         (shared, analysis)
+    }
+
+    #[test]
+    fn every_note_can_be_put_on_the_grid() {
+        let (shared, analysis) = three_notes();
+        // À 100 à la noire, une double croche dure 0,15 s.
+        let grid = Tempo {
+            bpm: 100.0,
+            anchor: 0.0,
+            bar: 4.0,
+        };
+        let heard_starts = |shared: &Shared| -> Vec<f32> {
+            let edits = shared.edits.lock();
+            let edits: Vec<NoteEdit> = (0..3).map(|index| edits.note(index)).collect();
+            let map = shift::TimeMap::new(&analysis, &edits);
+            let starts = analysis.notes.iter();
+            starts
+                .map(|note| map.forward_seconds(analysis.sample_rate, analysis.frame_time(note.start)))
+                .collect()
+        };
+        let lines: Vec<f32> = analysis
+            .notes
+            .iter()
+            .map(|note| grid.nearest(analysis.frame_time(note.start) as f64, 0.25) as f32)
+            .collect();
+
+        shared.quantize_all(&analysis, grid, 0.25, 1.0);
+        for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate() {
+            // La première note commence au tout début de la prise et n'a pas la place de bouger.
+            if index > 0 {
+                assert!((heard - line).abs() < 0.001, "note {index}: {heard} au lieu de {line}");
+            }
+        }
+
+        // À mi-chemin, chaque note fait la moitié du trajet.
+        shared.quantize_all(&analysis, grid, 0.25, 0.5);
+        for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate().skip(1) {
+            let start = analysis.frame_time(analysis.notes[index].start);
+            assert!((heard - (start + line) / 2.0).abs() < 0.001, "note {index}: {heard}");
+        }
     }
 
     #[test]

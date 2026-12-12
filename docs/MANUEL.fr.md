@@ -51,8 +51,8 @@ De haut en bas :
 - **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Original**, l'état de la prise
   (nombre de notes, durée), puis les boutons de zoom **–** et **+**, **Tout voir** et le choix de
   la langue (**FR** / **EN**).
-- **Barre d'édition.** La **Gamme** (tonique et type), **Tout corriger**, et les curseurs
-  **Dérive** et **Vibrato**.
+- **Barre d'édition.** La **Gamme** (tonique et type), **Tout corriger** pour la hauteur,
+  **Tout caler** pour le rythme, et les curseurs **Dérive** et **Vibrato**.
 - **Piano-roll.** Le clavier à gauche, la règle du temps en haut, les notes au milieu.
 - **Vue d'ensemble.** Toute la prise en miniature ; le cadre montre la partie visible.
 - **Barre d'aide.** La légende des couleurs à gauche ; à droite, la position du pointeur ou le
@@ -164,6 +164,17 @@ ligne sur laquelle la note est posée s'allume en bleu.
 - Tant que l'hôte n'a pas donné son tempo, la règle reste en secondes et il n'y a pas
   d'aimantation.
 
+### Tout caler d'un coup
+
+**Tout caler** pose le début de chaque note sur la ligne la plus proche de la grille affichée :
+choisissez d'abord le zoom, puisque c'est lui qui fixe la finesse de la grille.
+
+- **Alt + clic** ne déplace chaque note qu'à mi-chemin de sa ligne. Le rythme se resserre mais
+  reste humain ; c'est souvent le meilleur choix sur une voix.
+- Une note à plus d'une demi-seconde de toute ligne reste où elle est.
+- **Annuler** revient sur toute l'opération, et chaque note peut encore être déplacée à la main
+  ensuite.
+
 ## Couper et fusionner des notes
 
 La détection se trompe parfois : deux notes liées sont vues comme une seule, ou une note tenue
@@ -203,7 +214,8 @@ La prise et toutes les corrections sont enregistrées dans le projet de l'hôte,
 sauvegarde du projet, et retrouvées à sa réouverture. Chaque exemplaire du plugin garde sa propre
 prise : vous pouvez en poser un par piste.
 
-- L'hôte ne sait pas qu'une correction a modifié le projet : **sauvegardez vous-même** après
+- Tessiture signale à l'hôte que le projet a changé après chaque correction, mais que l'hôte
+  propose alors de sauvegarder dépend de lui : dans le doute, **sauvegardez vous-même** après
   avoir travaillé.
 - La prise occupe environ 6 Mo par minute dans le projet.
 - Si le projet est rouvert à une autre fréquence d'échantillonnage, la prise est abandonnée : il

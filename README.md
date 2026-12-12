@@ -35,7 +35,9 @@ What has been verified so far:
 - By hand in Bitwig Studio on Linux (CLAP), on a real voice: capture, moving notes, snapping to
   a scale, drift and vibrato, "Correct all", splitting and merging, time shifting, snapping to
   the tempo grid, reopening a saved project.
-- Not yet confirmed in a host: bouncing a corrected track. See [the to-do list](#to-do).
+- Bouncing a corrected track in Bitwig Studio has been confirmed too.
+- Not yet confirmed in a host: "Quantize" and the signal that tells the host the project
+  changed. See [the to-do list](#to-do).
 
 ### What Tessiture will not do
 
@@ -169,6 +171,7 @@ turns it into standalone HTML pages in `docs/html/` (needs pandoc; the look is s
 | Double-click a note | Snap it to the nearest note of the scale |
 | Right-click a note | Open its menu: split, merge, snap, restore the original |
 | **Correct all** | Snap every note to the nearest note of the scale |
+| **Quantize** | Put the start of every note on the nearest line of the tempo grid; Alt + click goes only halfway |
 | **Undo** | Revert the last change |
 | **Original** | Listen to the take without the corrections, to compare |
 
@@ -200,7 +203,9 @@ moved, and "Restore the original" in the right-click menu puts it back.
 the ruler counts bars instead of seconds and the vertical lines follow bars, beats and their
 subdivisions, down to the sixteenth note when you zoom in. While you drag a note sideways, its
 start lands on the nearest line, or back where it was sung if that is closer, and the line it
-sits on lights up: zoom in for a finer grid, hold Alt to place the note freely. The grid assumes a constant tempo and time signature over the
+sits on lights up: zoom in for a finer grid, hold Alt to place the note freely. **Quantize** does this for every note at once, on the grid
+currently displayed; with Alt, each note only goes halfway, which tightens the timing while
+keeping it natural. The grid assumes a constant tempo and time signature over the
 take.
 
 A moved note leaves its outline at its original place. To hear the result, play the same passage
@@ -245,7 +250,8 @@ it; the choice is saved with the plugin state, and therefore with the host proje
 
 ## Current limitations
 
-- The host is not told that a correction changed the plugin state: remember to save the project
+- To tell the host that a correction changed the project, the plugin moves a hidden parameter.
+  Whether a host then offers to save depends on the host: when in doubt, save the project
   yourself.
 - The take is kept as 16-bit: that is what you hear in corrected notes (the rest of the track is
   untouched).
@@ -359,7 +365,8 @@ The documentation lives in two files that must be kept in sync: `README.md` (Eng
 
 To check in a host (Bitwig Studio first):
 
-- Bouncing a corrected track gives the corrected audio.
+- "Quantize" puts every note on the grid without damaging the sound of a phrase.
+- After a correction, the host sees the project as modified and offers to save it.
 
 Before a first release:
 
@@ -376,11 +383,9 @@ Before a first release:
 
 Ideas for later:
 
-- Tell the host that the state changed after a correction, so that it offers to save.
 - Follow tempo and time-signature changes in the grid.
 - Show the shifted notes in the level display of the overview.
 - Export the corrected take as a WAV file from the plugin.
-- Quantise all the notes to the grid in one click, like "Correct all" does for pitch.
 - Keep the stereo image in corrected notes.
 
 ## Licence

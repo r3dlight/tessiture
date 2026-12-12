@@ -36,7 +36,9 @@ Ce qui a été vérifié à ce stade :
 - À la main dans Bitwig Studio sous Linux (CLAP), sur une vraie voix : capture, déplacement des
   notes, calage sur une gamme, dérive et vibrato, « Tout corriger », découpe et fusion, décalage
   dans le temps, aimantation sur la grille de tempo, réouverture d'un projet sauvegardé.
-- Pas encore confirmé dans un hôte : bounce d'une piste corrigée. Voir [la liste de ce qui reste à faire](#à-faire).
+- Le bounce d'une piste corrigée dans Bitwig Studio a été confirmé lui aussi.
+- Pas encore confirmé dans un hôte : « Tout caler » et le signal qui prévient l'hôte que le
+  projet a changé. Voir [la liste de ce qui reste à faire](#à-faire).
 
 ### Ce que Tessiture ne fera pas
 
@@ -173,6 +175,7 @@ l'apparence se règle dans `docs/manual.css`).
 | Double-clic sur une note | La caler sur la note de la gamme la plus proche |
 | Clic droit sur une note | Ouvrir son menu : couper, fusionner, caler, remettre comme à l'origine |
 | **Tout corriger** | Caler toutes les notes sur la note de la gamme la plus proche |
+| **Tout caler** | Poser le début de chaque note sur la ligne la plus proche de la grille de tempo ; Alt + clic ne fait que la moitié du chemin |
 | **Annuler** | Revenir sur la dernière modification |
 | **Original** | Écouter la prise sans les corrections, pour comparer |
 
@@ -209,7 +212,9 @@ règle compte les mesures au lieu des secondes et les lignes verticales suivent 
 temps et leurs divisions, jusqu'à la double croche quand on zoome. Pendant qu'on glisse une note
 de côté, son début se pose sur la ligne la plus proche, ou revient là où il a été chanté si c'est
 plus près, et la ligne sur laquelle il est posé s'allume : zoomez pour une grille plus fine, tenez
-Alt pour placer la note librement. La grille suppose un tempo et
+Alt pour placer la note librement. **Tout caler** fait de même pour toutes les notes d'un coup,
+sur la grille affichée ; avec Alt, chaque note ne fait que la moitié du chemin, ce qui resserre le
+rythme en gardant du naturel. La grille suppose un tempo et
 une mesure constants sur la durée de la prise.
 
 Une note déplacée laisse son contour à sa place d'origine. Pour entendre le résultat, relancez la
@@ -254,7 +259,8 @@ le choix est enregistré avec l'état du plugin, donc avec le projet de l'hôte.
 
 ## Limites actuelles
 
-- L'hôte n'est pas prévenu qu'une correction a modifié l'état du plugin : pensez à sauvegarder le
+- Pour prévenir l'hôte qu'une correction a modifié le projet, le plugin fait avancer un paramètre
+  caché. Que l'hôte propose alors de sauvegarder dépend de lui : dans le doute, sauvegardez le
   projet vous-même.
 - La prise est gardée en 16 bits : c'est ce que vous entendez dans les notes corrigées (le reste
   de la piste n'est pas touché).
@@ -367,7 +373,8 @@ La documentation existe en deux fichiers à tenir synchronisés : `README.md` (a
 
 À vérifier dans un hôte (Bitwig Studio d'abord) :
 
-- Le bounce d'une piste corrigée donne bien l'audio corrigé.
+- « Tout caler » pose toutes les notes sur la grille sans abîmer le son d'une phrase.
+- Après une correction, l'hôte voit le projet comme modifié et propose de le sauvegarder.
 
 Avant une première publication :
 
@@ -384,12 +391,9 @@ Avant une première publication :
 
 Idées pour la suite :
 
-- Prévenir l'hôte que l'état a changé après une correction, pour qu'il propose de sauvegarder.
 - Suivre les changements de tempo et de mesure dans la grille.
 - Montrer les notes décalées dans le niveau de la vue d'ensemble.
 - Exporter la prise corrigée en fichier WAV depuis le plugin.
-- Caler toutes les notes sur la grille en un clic, comme « Tout corriger » le fait pour la
-  hauteur.
 - Conserver la stéréo dans les notes corrigées.
 
 ## Licence

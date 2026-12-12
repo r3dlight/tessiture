@@ -41,7 +41,14 @@ pub struct TessitureParams {
     /// La prise et ses corrections, sauvegardées avec le projet de l'hôte.
     #[persist = "take"]
     take: persist::TakeState,
+    /// Compteur sans effet sur le son. L'interface le fait avancer à chaque modification pour
+    /// que l'hôte sache que le projet a changé et propose de le sauvegarder.
+    #[id = "revision"]
+    pub(crate) revision: IntParam,
 }
+
+/// Le compteur de modifications revient à zéro après cette valeur.
+pub(crate) const REVISIONS: i32 = 1_000_000;
 
 pub enum Task {
     Analyze,
@@ -92,6 +99,16 @@ impl Default for Tessiture {
                 language: Arc::default(),
                 scale: Arc::new(parking_lot::RwLock::new(demo_scale)),
                 take: persist::TakeState(shared.clone()),
+                revision: IntParam::new(
+                    "Revision",
+                    0,
+                    IntRange::Linear {
+                        min: 0,
+                        max: REVISIONS - 1,
+                    },
+                )
+                .hide()
+                .non_automatable(),
             }),
             shared,
             capture,
@@ -142,6 +159,7 @@ impl Plugin for Tessiture {
             self.params.language.clone(),
             async_executor,
             self.params.scale.clone(),
+            self.params.clone(),
         )
     }
 

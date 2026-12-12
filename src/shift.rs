@@ -24,6 +24,8 @@ pub const MAX_TIME_SHIFT: f32 = 0.5;
 /// Ce qui précède et suit immédiatement une note décalée (consonne d'attaque, fin du son) se
 /// déplace avec elle, sur cette durée au plus.
 const CARRY_SECONDS: f32 = 0.050;
+/// Deux notes séparées par moins que cela sont liées : elles partagent leur frontière.
+pub const TIED_SECONDS: f32 = 2.0 * CARRY_SECONDS;
 /// Durée minimale de la zone qui s'étire ou se resserre pour absorber un décalage ; elle vaut
 /// sinon deux fois le décalage, pour ne jamais comprimer de plus de moitié.
 const STRETCH_SECONDS: f32 = 0.080;

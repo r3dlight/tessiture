@@ -6,7 +6,7 @@ use crate::grid::Tempo;
 use crate::i18n::{Lang, Strings};
 use crate::scale::{Scale, ScaleKind};
 use crate::shift::{self, NoteEdit, TimeMap, MAX_SHIFT, MAX_TIME_SHIFT};
-use crate::{Task, Tessiture};
+use crate::{Task, Tessiture, TessitureParams, REVISIONS};
 use nih_plug::prelude::{AsyncExecutor, Editor};
 use nih_plug_egui::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke,
@@ -195,6 +195,12 @@ struct State {
     shaping: bool,
     /// Note et trame visées par le dernier clic droit, pour le menu.
     menu: Option<(usize, usize)>,
+    /// Compteur dont le seul rôle est de signaler à l'hôte que le projet a changé.
+    revision: Arc<TessitureParams>,
+    /// Quelque chose a changé depuis le dernier signal à l'hôte.
+    changed: std::sync::atomic::AtomicBool,
+    /// Une capture a été vue en cours : la prochaine analyse est une nouvelle prise.
+    captured: bool,
 }
 
 struct NoteDrag {
@@ -247,6 +253,7 @@ impl State {
 
     /// Fait recalculer la lecture après une modification.
     fn render(&self) {
+        self.changed.store(true, Ordering::Relaxed);
         self.executor.execute_background(Task::Render);
     }
 }
@@ -257,6 +264,7 @@ pub fn create(
     language: Arc<RwLock<String>>,
     executor: AsyncExecutor<Tessiture>,
     scale: Arc<RwLock<Scale>>,
+    params: Arc<TessitureParams>,
 ) -> Option<Box<dyn Editor>> {
     let window_state = egui_state.clone();
     create_egui_editor(
@@ -274,6 +282,9 @@ pub fn create(
             selected: None,
             shaping: false,
             menu: None,
+            revision: params,
+            changed: std::sync::atomic::AtomicBool::new(false),
+            captured: false,
         },
         |ctx, _| {
             let mut visuals = egui::Visuals::dark();
@@ -302,9 +313,9 @@ pub fn create(
             ctx.set_visuals(visuals);
             ctx.style_mut(|style| style.spacing.interact_size.y = 26.0);
         },
-        move |ctx, _setter, state| {
+        move |ctx, setter, state| {
             ResizableWindow::new("tessiture")
-                .min_size(vec2(860.0, 420.0))
+                .min_size(vec2(940.0, 420.0))
                 .show(ctx, window_state.as_ref(), |ui| {
                     let analysis = state.shared.analysis.lock().clone();
                     state.text = Lang::from_setting(&state.language.read()).strings();
@@ -320,13 +331,20 @@ pub fn create(
                     overview(ui, overview_rect, state, analysis.as_deref());
                     hints(ui, hints_rect, cursor, state.text);
                 });
+            // L'hôte ne sait pas que la prise et les corrections font partie de l'état du plugin :
+            // on fait avancer un paramètre caché pour qu'il considère le projet comme modifié.
+            if state.changed.swap(false, Ordering::Relaxed) {
+                let revision = &state.revision.revision;
+                setter.begin_set_parameter(revision);
+                setter.set_parameter(revision, (revision.value() + 1) % REVISIONS);
+                setter.end_set_parameter(revision);
+            }
             // La prise en cours et la tête de lecture bougent sans action de l'utilisateur.
             ctx.request_repaint();
         },
     )
 }
 
-/// Bouton rectangulaire sobre.
 /// Le logo : une note du piano-roll, du vert « juste » au bleu de la tête de lecture, traversée
 /// par sa courbe de hauteur. Même dessin que `docs/logo.svg`.
 fn draw_logo(painter: &egui::Painter, rect: Rect) {
@@ -360,6 +378,7 @@ fn draw_logo(painter: &egui::Painter, rect: Rect) {
     painter.add(Shape::line(wave, stroke(1.5, CURVE)));
 }
 
+/// Bouton rectangulaire sobre.
 fn button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
     toggle(ui, label, width, enabled, false)
 }
@@ -453,6 +472,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             .clicked()
         {
             shared.clear();
+            state.changed.store(true, Ordering::Relaxed);
         }
 
         // Annulation et comparaison avec l'original.
@@ -502,6 +522,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
                 .clicked()
             {
                 *state.language.write() = lang.next().code().to_owned();
+                state.changed.store(true, Ordering::Relaxed);
             }
             if button(ui, text.fit, 84.0, enabled)
                 .on_hover_text(text.fit_tip)
@@ -573,6 +594,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             .on_hover_text(text.scale_tip);
         if scale != chosen {
             *state.scale.write() = scale;
+            state.changed.store(true, Ordering::Relaxed);
         }
 
         if button(ui, text.snap_all, text.snap_all_width, editable)
@@ -587,8 +609,36 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             }
         }
 
+        // Le pendant pour le rythme : tout poser sur la grille affichée.
+        let grid = analysis.and_then(|analysis| state.grid(analysis));
+        let tip = if grid.is_some() {
+            text.quantize_all_tip
+        } else {
+            text.quantize_all_no_grid
+        };
+        let quantize = button(
+            ui,
+            text.quantize_all,
+            text.quantize_all_width,
+            editable && grid.is_some(),
+        );
+        if quantize.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            if let (Some(analysis), Some(grid)) = (analysis, grid) {
+                let per_second = ((ui.ctx().screen_rect().width() - GUTTER) / state.view.t_span) as f64;
+                let strength = if ui.input(|input| input.modifiers.alt) {
+                    0.5
+                } else {
+                    1.0
+                };
+                shared.push_undo();
+                shared.quantize_all(analysis, grid, grid.step(per_second, GRID_SPACING), strength);
+                shared.discard_unchanged_undo();
+                state.render();
+            }
+        }
+
         // Forme des notes.
-        ui.add_space(10.0);
+        ui.add_space(2.0);
         let target = state.selected.filter(|&index| index < notes);
         let (mut drift, mut vibrato) = {
             let edits = shared.edits.lock();
@@ -616,7 +666,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
                 .color(if editable { TEXT } else { TEXT_DIM }),
         );
         ui.add_enabled_ui(editable, |ui| {
-            ui.spacing_mut().slider_width = 84.0;
+            ui.spacing_mut().slider_width = 54.0;
             caption(ui, text.drift);
             ui.add(
                 egui::Slider::new(&mut drift, 0.0..=100.0)
@@ -682,11 +732,16 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     if is_new {
         state.view = View::fit(analysis.as_ref().unwrap());
         state.selected = None;
+        // Une prise qu'on vient de capturer modifie le projet ; une prise rechargée, non.
+        if std::mem::take(&mut state.captured) {
+            state.changed.store(true, Ordering::Relaxed);
+        }
     }
     state.framed = analysis.clone();
 
     let capturing = state.shared.capturing.load(Ordering::Acquire);
     if capturing {
+        state.captured = true;
         let capture = state.shared.capture.lock().clone();
         state.live.update(&capture);
         draw_live(&painter, rect, area, &state.live, capture.sample_rate, state.text);

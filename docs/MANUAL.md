@@ -49,8 +49,8 @@ From top to bottom:
 - **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, the state of the take (number of
   notes, length), then the zoom buttons **–** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
-- **Edit bar.** The **Scale** (root and type), **Correct all**, and the **Drift** and **Vibrato**
-  sliders.
+- **Edit bar.** The **Scale** (root and type), **Correct all** for pitch, **Quantize** for timing,
+  and the **Drift** and **Vibrato** sliders.
 - **Piano roll.** The keyboard on the left, the time ruler at the top, the notes in the middle.
 - **Overview.** The whole take in miniature; the frame shows the visible part.
 - **Help bar.** The colour legend on the left; on the right, the pointer position or a reminder
@@ -158,6 +158,16 @@ lights up in blue.
 - Hold **Alt** to place the note freely, without snapping.
 - Until the host has given its tempo, the ruler stays in seconds and there is no snapping.
 
+### Quantizing everything at once
+
+**Quantize** puts the start of every note on the nearest line of the grid currently displayed:
+choose the zoom first, since it sets how fine the grid is.
+
+- **Alt + click** moves each note only halfway to its line. The timing gets tighter but stays
+  human; it is often the better choice on a voice.
+- A note more than half a second away from any line is left where it is.
+- **Undo** reverts the whole operation, and each note can still be moved by hand afterwards.
+
 ## Splitting and merging notes
 
 The detection sometimes gets it wrong: two slurred notes are seen as one, or a held note is cut
@@ -197,8 +207,8 @@ The take and all the corrections are stored in the host's project, every time th
 saved, and restored when it is reopened. Each instance of the plugin keeps its own take: you can
 put one on every track.
 
-- The host does not know that a correction changed the project: **save it yourself** after
-  working.
+- Tessiture tells the host that the project changed after each correction, but whether the host
+  then offers to save depends on the host: when in doubt, **save it yourself** after working.
 - The take uses about 6 MB per minute in the project.
 - If the project is reopened at another sample rate, the take is dropped: capture it again.
 
