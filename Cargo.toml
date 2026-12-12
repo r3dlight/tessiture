@@ -1,0 +1,31 @@
+[package]
+name = "tessiture"
+version = "0.1.0"
+edition = "2021"
+description = "Éditeur de hauteur monophonique (capture + analyse)"
+license = "GPL-3.0-or-later"
+
+[workspace]
+members = ["xtask"]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "tessiture-standalone"
+path = "src/main.rs"
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", features = ["assert_process_allocs", "standalone", "zstd"] }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+realfft = "3"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1

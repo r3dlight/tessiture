@@ -1,0 +1,155 @@
+/* Feuille de style des manuels de Tessiture — couleurs reprises de l'interface du plugin. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1d2230;
+  --muted: #5d667a;
+  --border: #dfe3ea;
+  --accent: #0f9d76;
+  --accent-soft: #e2f6ef;
+  --link: #0b78b8;
+  --stripe: #f1f3f6;
+  --shadow: 0 1px 2px rgba(20, 26, 40, .06), 0 8px 24px rgba(20, 26, 40, .06);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181d;
+    --surface: #1e2026;
+    --text: #e2e6ee;
+    --muted: #8a92a3;
+    --border: #32363f;
+    --accent: #54c498;
+    --accent-soft: #1d3a31;
+    --link: #78cdff;
+    --stripe: #23262d;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .25);
+  }
+}
+* { box-sizing: border-box; }
+html {
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  font-size: 17px;
+  line-height: 1.65;
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  max-width: 50rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 5rem;
+  color: var(--text);
+  background: none;
+  hyphens: manual;
+}
+h1, h2, h3 { line-height: 1.25; letter-spacing: -.01em; scroll-margin-top: 1.5rem; }
+h1 {
+  font-size: 2.3rem;
+  margin: 0 0 .4rem;
+  background: linear-gradient(90deg, var(--accent), var(--link));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+h2 {
+  font-size: 1.45rem;
+  margin: 3rem 0 1rem;
+  padding-bottom: .45rem;
+  border-bottom: 1px solid var(--border);
+}
+h2::before {
+  content: "";
+  display: inline-block;
+  width: .55rem;
+  height: .55rem;
+  margin-right: .6rem;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: .12em;
+}
+h3 { font-size: 1.1rem; margin: 2rem 0 .6rem; color: var(--accent); }
+p { margin: 0 0 1rem; }
+a { color: var(--link); text-decoration: none; border-bottom: 1px solid transparent; }
+a:hover { border-bottom-color: currentColor; }
+strong { font-weight: 650; }
+em { color: var(--muted); }
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1.8rem auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+/* Le logo, en tête de page. */
+img[alt="Tessiture"] { margin: 0 0 1.2rem; border: 0; border-radius: 0; box-shadow: none; }
+ul, ol { padding-left: 1.4rem; margin: 0 0 1rem; }
+li { margin: .3rem 0; }
+li::marker { color: var(--accent); font-weight: 600; }
+/* Le sommaire : la première liste numérotée, juste après son titre. */
+h2:first-of-type + ol {
+  columns: 2;
+  column-gap: 2.5rem;
+  padding: 1.1rem 1.4rem 1.1rem 2.8rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+h2:first-of-type + ol li { break-inside: avoid; margin: .15rem 0; }
+table {
+  width: 100%;
+  margin: 1.2rem 0 1.6rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  font-size: .95rem;
+}
+th, td { padding: .6rem 1rem; text-align: left; vertical-align: top; border: 0; }
+thead th {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: .8rem;
+  font-weight: 650;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+tbody tr + tr td { border-top: 1px solid var(--border); }
+tbody tr:nth-child(even) td { background: var(--stripe); }
+td:first-child { font-weight: 550; width: 42%; }
+code {
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: .88em;
+  padding: .12em .4em;
+  border-radius: 6px;
+  background: var(--stripe);
+  border: 1px solid var(--border);
+}
+hr { border: 0; border-top: 1px solid var(--border); margin: 2.5rem 0; }
+footer {
+  margin-top: 4rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: .85rem;
+}
+@media (max-width: 640px) {
+  html { font-size: 16px; }
+  body { padding: 1.8rem 1rem 3rem; }
+  h1 { font-size: 1.8rem; }
+  h2:first-of-type + ol { columns: 1; }
+  td:first-child { width: auto; }
+}
+@media print {
+  html { background: #fff; font-size: 11pt; }
+  body { max-width: none; padding: 0; }
+  table, img, h2:first-of-type + ol { box-shadow: none; }
+  h2 { break-after: avoid; }
+  table, img { break-inside: avoid; }
+}

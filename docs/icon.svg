@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Tessiture">
+  <defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#54C498"/><stop offset="1" stop-color="#78CDFF"/></linearGradient></defs>
+  <rect width="128" height="128" rx="28" fill="#16181D"/>
+  <rect x="16" y="76" width="74" height="26" rx="13" fill="none" stroke="#707788" stroke-width="3"/>
+  <path d="M53 76 V68" stroke="#707788" stroke-width="3" stroke-linecap="round"/>
+  <rect x="16" y="28" width="96" height="40" rx="20" fill="url(#g)"/>
+  <path d="M31.00 48.00 L32.38 45.83 L33.75 43.80 L35.12 42.06 L36.50 40.73 L37.88 39.89 L39.25 39.60 L40.62 39.89 L42.00 40.73 L43.38 42.06 L44.75 43.80 L46.12 45.83 L47.50 48.00 L48.88 50.17 L50.25 52.20 L51.62 53.94 L53.00 55.27 L54.38 56.11 L55.75 56.40 L57.12 56.11 L58.50 55.27 L59.88 53.94 L61.25 52.20 L62.62 50.17 L64.00 48.00 L65.38 45.83 L66.75 43.80 L68.12 42.06 L69.50 40.73 L70.88 39.89 L72.25 39.60 L73.62 39.89 L75.00 40.73 L76.38 42.06 L77.75 43.80 L79.12 45.83 L80.50 48.00 L81.88 50.17 L83.25 52.20 L84.62 53.94 L86.00 55.27 L87.38 56.11 L88.75 56.40 L90.12 56.11 L91.50 55.27 L92.88 53.94 L94.25 52.20 L95.62 50.17 L97.00 48.00" fill="none" stroke="#FFFAEC" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

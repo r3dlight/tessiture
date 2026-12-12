@@ -1,0 +1,300 @@
+//! Textes de l'interface, en français et en anglais.
+//!
+//! Pour ajouter une langue : une variante dans [`Lang`], son code dans `ALL`, `code()` et
+//! `strings()`, puis une constante [`Strings`] traduite. Le compilateur signale tout texte oublié.
+
+use crate::scale::ScaleKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Fr,
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 2] = [Lang::Fr, Lang::En];
+
+    /// Code enregistré avec l'état du plugin et affiché sur le bouton de langue.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Fr => "fr",
+            Lang::En => "en",
+        }
+    }
+
+    pub fn strings(self) -> &'static Strings {
+        match self {
+            Lang::Fr => &FR,
+            Lang::En => &EN,
+        }
+    }
+
+    /// La langue suivante, pour le bouton qui les fait défiler.
+    pub fn next(self) -> Lang {
+        let index = Self::ALL.iter().position(|&lang| lang == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    /// Reconnaît un code ou une locale (`fr`, `fr_FR.UTF-8`, `en-GB`…).
+    pub fn from_locale(locale: &str) -> Option<Lang> {
+        let prefix = locale.get(..2)?.to_ascii_lowercase();
+        Self::ALL.into_iter().find(|lang| lang.code() == prefix)
+    }
+
+    /// Langue du système d'après `LC_ALL`, `LC_MESSAGES` puis `LANG` ; l'anglais à défaut.
+    pub fn system() -> Lang {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|value| !value.is_empty())
+            .and_then(|value| Self::from_locale(&value))
+            .unwrap_or(Lang::En)
+    }
+
+    /// Le réglage enregistré est vide tant que l'utilisateur n'a pas choisi : on suit le système.
+    pub fn from_setting(setting: &str) -> Lang {
+        Self::from_locale(setting).unwrap_or_else(Self::system)
+    }
+}
+
+pub struct Strings {
+    pub capture: &'static str,
+    pub stop: &'static str,
+    pub capture_tip: &'static str,
+    pub stop_tip: &'static str,
+    pub clear: &'static str,
+    pub clear_tip: &'static str,
+    pub fit: &'static str,
+    pub fit_tip: &'static str,
+    pub zoom_in_tip: &'static str,
+    pub zoom_out_tip: &'static str,
+    pub language_tip: &'static str,
+    pub snap_all: &'static str,
+    /// Largeur du bouton, qui dépend de la longueur du texte.
+    pub snap_all_width: f32,
+    pub snap_all_tip: &'static str,
+    pub undo: &'static str,
+    pub undo_tip: &'static str,
+    pub original: &'static str,
+    pub original_tip: &'static str,
+    pub scale: &'static str,
+    pub root_tip: &'static str,
+    pub scale_tip: &'static str,
+    pub scale_name: fn(ScaleKind) -> &'static str,
+    /// Largeur de la liste des gammes, qui dépend du nom le plus long.
+    pub scale_width: f32,
+    pub all_notes: &'static str,
+    pub note: &'static str,
+    pub drift: &'static str,
+    pub drift_tip: &'static str,
+    pub vibrato: &'static str,
+    pub vibrato_tip: &'static str,
+
+    pub capturing: &'static str,
+    pub capturing_detail: &'static str,
+    pub armed: &'static str,
+    pub armed_title: &'static str,
+    pub armed_detail: &'static str,
+    pub analyzing: &'static str,
+    pub no_take: &'static str,
+    pub no_take_detail: &'static str,
+    /// Nombre de notes détectées, accordé au pluriel.
+    pub notes_detected: fn(usize) -> String,
+
+    pub in_tune: &'static str,
+    pub nearly: &'static str,
+    pub out_of_tune: &'static str,
+    pub slightly_sharp: &'static str,
+    pub slightly_flat: &'static str,
+    pub too_sharp: &'static str,
+    pub too_flat: &'static str,
+    pub cents: &'static str,
+    pub gestures: &'static str,
+    pub note_gestures: &'static str,
+    pub menu_split: &'static str,
+    pub menu_merge_previous: &'static str,
+    pub menu_merge_next: &'static str,
+    pub menu_snap: &'static str,
+    pub menu_restore: &'static str,
+    pub moved_by: &'static str,
+    pub earlier_by: &'static str,
+    pub later_by: &'static str,
+    pub semitones: &'static str,
+}
+
+static FR: Strings = Strings {
+    capture: "Capturer",
+    stop: "Arrêter",
+    capture_tip: "Armer la prise : elle démarre avec la lecture et remplace la précédente",
+    stop_tip: "Arrêter la prise",
+    clear: "Effacer",
+    clear_tip: "Oublier la prise et son analyse",
+    fit: "Tout voir",
+    fit_tip: "Recadrer sur toute la prise (double-clic dans la grille)",
+    zoom_in_tip: "Zoomer dans le temps",
+    zoom_out_tip: "Dézoomer dans le temps",
+    language_tip: "Changer de langue",
+    snap_all: "Tout corriger",
+    snap_all_width: 108.0,
+    snap_all_tip: "Caler chaque note sur la note de la gamme la plus proche",
+    undo: "Annuler",
+    undo_tip: "Annuler la dernière modification",
+    original: "Original",
+    original_tip: "Écouter la prise d'origine, sans les corrections",
+    scale: "Gamme",
+    root_tip: "Tonique de la gamme",
+    scale_tip: "Les notes se calent sur cette gamme ; ses notes sont éclaircies dans la grille",
+    scale_name: |kind| match kind {
+        ScaleKind::Chromatic => "Chromatique",
+        ScaleKind::Major => "Majeure",
+        ScaleKind::Minor => "Mineure",
+        ScaleKind::HarmonicMinor => "Mineure harmonique",
+        ScaleKind::MajorPentatonic => "Pentatonique majeure",
+        ScaleKind::MinorPentatonic => "Pentatonique mineure",
+    },
+    scale_width: 158.0,
+    all_notes: "Toutes les notes",
+    note: "Note",
+    drift: "Dérive",
+    drift_tip: "Part de la dérive lente conservée : 100 % = d'origine, 0 % = note parfaitement stable.\nAgit sur la note sélectionnée, ou sur toutes s'il n'y en a pas.",
+    vibrato: "Vibrato",
+    vibrato_tip: "Part du vibrato conservée : 100 % = d'origine, 0 % = aucun.\nAgit sur la note sélectionnée, ou sur toutes s'il n'y en a pas.",
+
+    capturing: "Capture en cours…",
+    capturing_detail: "Arrêtez la lecture pour lancer l'analyse",
+    armed: "Prêt : lancez la lecture",
+    armed_title: "Prêt à capturer",
+    armed_detail: "Lancez la lecture : la prise démarre et s'arrête avec elle.",
+    analyzing: "Analyse…",
+    no_take: "Aucune prise",
+    no_take_detail: "Cliquez sur Capturer, puis lancez la lecture sur le passage à analyser.",
+    notes_detected: |n| {
+        let plural = if n > 1 { "s" } else { "" };
+        format!("{n} note{plural} détectée{plural}")
+    },
+
+    in_tune: "juste",
+    nearly: "approximatif",
+    out_of_tune: "faux",
+    slightly_sharp: "un peu haut",
+    slightly_flat: "un peu bas",
+    too_sharp: "trop haut",
+    too_flat: "trop bas",
+    cents: "cents",
+    gestures: "Molette : défiler  ·  Maj + molette : temps  ·  Ctrl + molette : zoom  ·  Glisser : déplacer  ·  Double-clic : tout voir",
+    note_gestures: "Glisser ↕ : transposer  ·  Glisser ↔ : avancer, retarder  ·  Alt : sans aimantation  ·  Double-clic : caler  ·  Clic droit : menu",
+    menu_split: "Couper ici",
+    menu_merge_previous: "Fusionner avec la précédente",
+    menu_merge_next: "Fusionner avec la suivante",
+    menu_snap: "Caler sur la gamme",
+    menu_restore: "Remettre comme à l'origine",
+    moved_by: "déplacée de",
+    earlier_by: "avancée de",
+    later_by: "retardée de",
+    semitones: "demi-ton",
+};
+
+static EN: Strings = Strings {
+    capture: "Capture",
+    stop: "Stop",
+    capture_tip: "Arm a take: it starts with playback and replaces the previous one",
+    stop_tip: "Stop the take",
+    clear: "Clear",
+    clear_tip: "Discard the take and its analysis",
+    fit: "Show all",
+    fit_tip: "Fit the whole take (double-click in the grid)",
+    zoom_in_tip: "Zoom in on time",
+    zoom_out_tip: "Zoom out on time",
+    language_tip: "Change language",
+    snap_all: "Correct all",
+    snap_all_width: 98.0,
+    snap_all_tip: "Snap every note to the nearest note of the scale",
+    undo: "Undo",
+    undo_tip: "Undo the last change",
+    original: "Original",
+    original_tip: "Listen to the original take, without the corrections",
+    scale: "Scale",
+    root_tip: "Root of the scale",
+    scale_tip: "Notes snap to this scale; its notes are lighter in the grid",
+    scale_name: |kind| match kind {
+        ScaleKind::Chromatic => "Chromatic",
+        ScaleKind::Major => "Major",
+        ScaleKind::Minor => "Minor",
+        ScaleKind::HarmonicMinor => "Harmonic minor",
+        ScaleKind::MajorPentatonic => "Major pentatonic",
+        ScaleKind::MinorPentatonic => "Minor pentatonic",
+    },
+    scale_width: 136.0,
+    all_notes: "All notes",
+    note: "Note",
+    drift: "Drift",
+    drift_tip: "Share of the slow drift that is kept: 100% = as recorded, 0% = perfectly steady note.\nApplies to the selected note, or to all of them when none is selected.",
+    vibrato: "Vibrato",
+    vibrato_tip: "Share of the vibrato that is kept: 100% = as recorded, 0% = none.\nApplies to the selected note, or to all of them when none is selected.",
+
+    capturing: "Capturing…",
+    capturing_detail: "Stop playback to start the analysis",
+    armed: "Ready: start playback",
+    armed_title: "Ready to capture",
+    armed_detail: "Start playback: the take starts and stops with it.",
+    analyzing: "Analysing…",
+    no_take: "No take",
+    no_take_detail: "Click Capture, then play the passage you want to analyse.",
+    notes_detected: |n| {
+        let plural = if n == 1 { "" } else { "s" };
+        format!("{n} note{plural} detected")
+    },
+
+    in_tune: "in tune",
+    nearly: "slightly off",
+    out_of_tune: "out of tune",
+    slightly_sharp: "slightly sharp",
+    slightly_flat: "slightly flat",
+    too_sharp: "sharp",
+    too_flat: "flat",
+    cents: "cents",
+    gestures: "Wheel: scroll  ·  Shift + wheel: time  ·  Ctrl + wheel: zoom  ·  Drag: pan  ·  Double-click: show all",
+    note_gestures: "Drag ↕: transpose  ·  Drag ↔: earlier, later  ·  Alt: no snapping  ·  Double-click: snap  ·  Right-click: menu",
+    menu_split: "Split here",
+    menu_merge_previous: "Merge with the previous note",
+    menu_merge_next: "Merge with the next note",
+    menu_snap: "Snap to the scale",
+    menu_restore: "Restore the original",
+    moved_by: "moved by",
+    earlier_by: "earlier by",
+    later_by: "later by",
+    semitones: "semitone",
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locales_and_settings_are_recognised() {
+        assert_eq!(Lang::from_locale("fr_FR.UTF-8"), Some(Lang::Fr));
+        assert_eq!(Lang::from_locale("en-GB"), Some(Lang::En));
+        assert_eq!(Lang::from_locale("FR"), Some(Lang::Fr));
+        assert_eq!(Lang::from_locale("de_DE"), None);
+        assert_eq!(Lang::from_locale("C"), None);
+        assert_eq!(Lang::from_setting("en"), Lang::En);
+        assert_eq!(Lang::from_setting("fr"), Lang::Fr);
+    }
+
+    #[test]
+    fn every_language_cycles_and_round_trips() {
+        for lang in Lang::ALL {
+            assert_eq!(Lang::from_locale(lang.code()), Some(lang));
+            assert_ne!(lang.next(), lang);
+        }
+        assert_eq!(Lang::Fr.next().next(), Lang::Fr);
+    }
+
+    #[test]
+    fn plurals_agree() {
+        assert_eq!((FR.notes_detected)(1), "1 note détectée");
+        assert_eq!((FR.notes_detected)(13), "13 notes détectées");
+        assert_eq!((EN.notes_detected)(1), "1 note detected");
+        assert_eq!((EN.notes_detected)(0), "0 notes detected");
+    }
+}

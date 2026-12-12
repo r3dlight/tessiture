@@ -1,0 +1,401 @@
+<img src="docs/logo.svg" alt="Tessiture" width="230">
+
+# Tessiture
+
+*English · [Français](README.fr.md)*
+
+A **monophonic** pitch editor for Linux, as a CLAP and VST3 plugin. It captures a voice or a solo
+instrument while the host plays, detects the notes and shows them in a piano roll, coloured by how
+well in tune they are.
+
+The project was born from a gap: there is no note-by-note pitch editor that runs natively on Linux
+inside a DAW such as Bitwig Studio.
+
+![The Tessiture interface with an analysed take](docs/tessiture.png)
+
+## Project status
+
+**Work in progress, already usable.** Tessiture analyses a take and lets you correct its notes:
+pitch, snapping to a scale, drift and vibrato, timing. Corrected notes are played back during playback,
+and the rest of the audio passes through the plugin unchanged.
+
+| Stage | Content | Status |
+|---|---|---|
+| 1 | Capture, pitch detection, note segmentation, display | done |
+| 2 | Editing: move notes, snap them to the semitone, undo, compare with the original, corrected playback in sync with the transport | done |
+| 2b | Snap to a scale, correct drift and vibrato inside a note | done |
+| 3 | Saving the take and its corrections with the host project | done |
+| 3b | Splitting and merging notes | done |
+| 3c | Moving notes in time (earlier or later), snapping to the host's tempo grid | done |
+
+What has been verified so far:
+
+- By the automated tests, on synthetic signals: detection, transposition, drift and vibrato,
+  splitting and merging, time shifting, the tempo grid, saving and reloading the state.
+- By hand in Bitwig Studio on Linux (CLAP), on a real voice: capture, moving notes, snapping to
+  a scale, drift and vibrato, "Correct all", splitting and merging, time shifting, snapping to
+  the tempo grid, reopening a saved project.
+- Not yet confirmed in a host: bouncing a corrected track. See [the to-do list](#to-do).
+
+### What Tessiture will not do
+
+- **Polyphony.** Separating the notes of a chord is a different problem altogether. Tessiture
+  targets sources that play one note at a time.
+- **ARA integration.** The plugin works by capture: it records what passes through during
+  playback, which works in any CLAP or VST3 host.
+
+## Features
+
+- Captures the input (mono or stereo, mixed down to mono) aligned on the host transport.
+- Pitch detection from roughly 65 Hz to 1100 Hz, in 5 ms frames.
+- Note segmentation on pitch changes, silences and re-attacks at the same pitch; a vibrato stays
+  within one note.
+- Piano roll: each note is drawn at its exact pitch, with a thickness that follows the level, and
+  the pitch curve on top.
+- Colour by distance to the nearest semitone: green (in tune, under about 8 cents), amber
+  (slightly off, around 25 cents), red (out of tune, 40 cents and more).
+- Tooltip when hovering a note: name, deviation in cents, duration.
+- Notes can be moved with the mouse, by semitones or freely, up to an octave; one click corrects
+  every note; undo.
+- Snapping to a scale: chromatic, major, minor, harmonic minor, pentatonics, in any key.
+- Drift and vibrato control, note by note or for the whole take.
+- Splitting and merging notes, to fix a detection that got it wrong.
+- Moving a note earlier or later, when it was sung ahead of or behind the beat.
+- Transposition that keeps the duration and the formants (the timbre does not "go up" with the
+  note).
+- Corrected notes are played in sync with the transport, with a button to hear the original.
+- The take and the corrections are saved with the host project.
+- Clickable overview of the whole take, playhead, resizable window.
+- Interface in English and French.
+
+## Compatibility
+
+Tessiture is a CLAP and VST3 plugin, so in principle it runs in any host that loads one of
+these formats. **Only the CLAP build in Bitwig Studio on Linux has actually been tried**:
+everything else below follows from the formats each host accepts, and still has to be checked.
+Reports are welcome.
+
+**Operating systems**
+
+- **Linux x86-64**: the only system tested. X11 or XWayland is required.
+- **Windows and macOS**: the framework the plugin is built on (nih-plug) supports them and the
+  code has nothing specific to Linux, but it has never been built or run there. It has to be
+  compiled on each system; on macOS the plugin also has to be signed to load without a warning.
+
+**Hosts that should work**
+
+| Host | Systems | Format |
+|---|---|---|
+| Bitwig Studio | Linux, Windows, macOS | CLAP (tested on Linux) or VST3 |
+| Reaper | Linux, Windows, macOS | CLAP or VST3 |
+| Ardour, Mixbus | Linux, Windows, macOS | VST3 |
+| Qtractor, Zrythm | Linux | CLAP or VST3 |
+| Renoise, Tracktion Waveform | Linux, Windows, macOS | VST3 |
+| Studio One | Windows, macOS (Linux in beta) | VST3, CLAP in recent versions |
+| Ableton Live, Cubase, Nuendo | Windows, macOS | VST3 |
+| FL Studio | Windows, macOS | VST3 or CLAP |
+
+**Hosts that cannot load it**
+
+- **Logic Pro and GarageBand** only accept Audio Units, which Tessiture does not provide.
+- **Pro Tools** only accepts AAX, which Tessiture does not provide either.
+
+**What the plugin needs from the host**
+
+- **The playback position.** Capture and corrected playback are aligned on it. Every usual DAW
+  provides it, but it is the first thing to check in a new host.
+- **The tempo**, optionally. Without it the ruler stays in seconds and notes do not snap to the
+  grid.
+- Nothing else: Tessiture works by capture, so it needs no special integration such as ARA.
+
+## Installation
+
+There are no published binaries yet: you have to build from source.
+
+### Requirements
+
+- Linux x86-64 with X11 or XWayland, and OpenGL.
+- [Rust](https://rustup.rs) and Cargo. The project has been built with Rust 1.102 (nightly).
+- The following development packages (Debian, Ubuntu, Pop!_OS names):
+
+```sh
+sudo apt install build-essential pkg-config \
+    libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev \
+    libxkbcommon-dev libgl-dev libasound2-dev libjack-jackd2-dev
+```
+
+`libasound2-dev` and `libjack-jackd2-dev` are only needed by the standalone binary.
+
+### Building
+
+```sh
+cargo xtask bundle tessiture --release
+```
+
+The plugins are created in `target/bundled/`: `Tessiture.clap` and `Tessiture.vst3`.
+
+### Installing
+
+```sh
+mkdir -p ~/.clap && cp target/bundled/Tessiture.clap ~/.clap/
+# or, for a host that only supports VST3:
+mkdir -p ~/.vst3 && cp -r target/bundled/Tessiture.vst3 ~/.vst3/
+```
+
+Install only one of the two formats to avoid duplicates in the host's list, then rescan plugins.
+
+## Usage
+
+A full [user manual](docs/MANUAL.md) covers everything below in more detail. `docs/build-html.sh`
+turns it into standalone HTML pages in `docs/html/` (needs pandoc; the look is set in
+`docs/manual.css`).
+
+1. Put Tessiture on the track you want to analyse and open its window.
+2. Click **Capture**: the button turns red, the take is armed.
+3. Start playback on the passage. The waveform scrolls by during the capture.
+4. Stop playback (or click **Stop**): the analysis starts and the notes appear.
+
+**Clear** discards the take. A new capture replaces the previous one.
+
+### Correcting
+
+| Gesture | Effect |
+|---|---|
+| Click a note | Select it; clicking empty space deselects |
+| Drag a note up or down | Transpose it; it lands on an exact note of the scale |
+| Alt + drag | Fine tuning, without snapping |
+| Drag a note left or right | Move it earlier or later, up to half a second; its start snaps to the tempo grid |
+| Alt + drag left or right | Move it freely, without snapping to the grid |
+| Double-click a note | Snap it to the nearest note of the scale |
+| Right-click a note | Open its menu: split, merge, snap, restore the original |
+| **Correct all** | Snap every note to the nearest note of the scale |
+| **Undo** | Revert the last change |
+| **Original** | Listen to the take without the corrections, to compare |
+
+**Scale.** The two lists in the second bar choose the root and the scale. The notes of the scale
+are lighter in the grid, and every snap (drag, double-click, "Correct all") aims at those notes.
+With "Chromatic", every note is allowed.
+
+**Drift and vibrato.** The two sliders set how much of a note's shape is kept: at 100% it stays
+as it was sung, at 0% the slow drift (a note that gradually rises or falls) or the vibrato
+disappears. They act on the selected note, or on every note when none is selected. The white
+curve shows the result. Both at 0% give a perfectly straight note, hence a "robot" effect: go
+down in steps.
+
+**Splitting and merging.** When the detection joined two notes into one, or cut one note in two,
+the right-click menu fixes it. "Split here" cuts the note where you clicked; each half keeps the
+note's settings and then moves on its own. "Merge with the previous / next note" joins two notes
+less than 150 ms apart; the resulting note sits at the pitch the longer of the two had. Neither
+changes the sound until you move something, and both can be undone like everything else.
+
+**Timing.** Dragging a note sideways moves it earlier or later. A drag is either a transposition
+or a time shift, decided by its first movement, so a note never slips in time while you tune it.
+A note surrounded by silence moves whole and keeps its length; the silence around it stretches or
+shrinks. Notes that touch share their boundaries, so a note inside a phrase also moves whole: one
+neighbour gets longer, the other shorter, and no note can be squeezed below 40% of its length. The
+outline left behind shows where the note was sung, the tooltip tells by how many milliseconds it
+moved, and "Restore the original" in the right-click menu puts it back.
+
+**Tempo grid.** Once the host has given its tempo (as soon as the plugin has processed audio),
+the ruler counts bars instead of seconds and the vertical lines follow bars, beats and their
+subdivisions, down to the sixteenth note when you zoom in. While you drag a note sideways, its
+start lands on the nearest line, or back where it was sung if that is closer, and the line it
+sits on lights up: zoom in for a finer grid, hold Alt to place the note freely. The grid assumes a constant tempo and time signature over the
+take.
+
+A moved note leaves its outline at its original place. To hear the result, play the same passage
+again: Tessiture replaces the input with the corrected version where notes were moved. The track
+must therefore stay at the position it had when it was captured; if you move the clip, capture it
+again.
+
+### Getting a corrected track (bounce)
+
+Tessiture corrects during playback: to freeze the result into an audio file, bounce the track in
+the host, taking the signal **after** the devices. In Bitwig Studio that is a "Pre-Fader" or
+"Post-Fader" bounce (not "Pre-FX"), or "Bounce in Place". The bounce must cover the captured
+passage, at the same position. Make sure the **Original** button is off and the capture is not
+armed.
+
+### Saving
+
+The take and the corrections are stored in the plugin state, hence in the host project every time
+it is saved, and restored when it is reopened, note boundaries included. The take is stored as 16-bit mono, about 6 MB per
+minute at 48 kHz before compression. If the project is reopened at another sample rate, the take
+is dropped: its positions would no longer match the transport.
+
+### Navigation
+
+| Gesture | Effect |
+|---|---|
+| Wheel | Scroll through pitch |
+| Shift + wheel | Scroll through time |
+| Ctrl + wheel | Zoom on time, around the pointer |
+| Ctrl + Shift + wheel | Zoom on pitch |
+| Drag | Pan the view |
+| Double-click, or "Show all" | Fit the whole take |
+| Click or drag in the overview | Go there |
+
+Note names follow Bitwig's convention: middle C (MIDI note 60) is **C3**.
+
+### Language
+
+The interface follows the system language (`LC_ALL`, `LC_MESSAGES`, `LANG` variables): French if
+it starts with `fr`, English otherwise. The **FR / EN** button in the top right corner switches
+it; the choice is saved with the plugin state, and therefore with the host project.
+
+## Current limitations
+
+- The host is not told that a correction changed the plugin state: remember to save the project
+  yourself.
+- The take is kept as 16-bit: that is what you hear in corrected notes (the rest of the track is
+  untouched).
+- A corrected note is played in mono on every channel (the capture is mono); the rest of the
+  track keeps its stereo image.
+- The quality of the transposition has only been measured on synthetic signals; it is meant for
+  small corrections, not for large intervals.
+- The tempo grid assumes a constant tempo and time signature; with tempo automation the lines
+  drift away from the host's.
+- The level display in the overview shows the take as recorded, not the shifted notes.
+
+- One take at a time, 5 minutes at most.
+- Each instance reserves the memory for the take as soon as it is loaded (about 58 MB at 48 kHz).
+- A transport jump or loop during the capture is not handled: the take carries on as if playback
+  were linear.
+- Only Linux has been tried. nih-plug also supports Windows and macOS, but nothing has been
+  tested there.
+
+## Development
+
+### Code layout
+
+| File | Role |
+|---|---|
+| `src/analysis.rs` | Pitch detection and note segmentation. Independent of the plugin, tested on its own. |
+| `src/capture.rs` | Lock-free capture buffer and the state shared between threads. |
+| `src/editor.rs` | Interface (egui). |
+| `src/i18n.rs` | Interface texts, per language. |
+| `src/grid.rs` | Tempo grid of the host: bars, beats, subdivisions, nearest line. |
+| `src/shift.rs` | Transposition and time shifting of notes (TD-PSOLA), drift and vibrato, mixing with the take. |
+| `src/scale.rs` | Scales and snapping a pitch to a scale. |
+| `src/persist.rs` | Saving the take and the corrections in the plugin state. |
+| `src/lib.rs` | The plugin: capture on the audio thread, analysis started as a background task. |
+| `src/main.rs` | Standalone binary. |
+| `xtask/` | nih-plug's tool that creates the CLAP and VST3 bundles. |
+| `docs/` | User manuals (`MANUAL.md`, `MANUEL.fr.md`), their HTML build (`build-html.sh`, `manual.css`, `links.lua`, output in `html/`), logo (`logo.svg`, square `icon.svg`) and screenshots. |
+
+The code is formatted with `cargo fmt` and kept free of `cargo clippy --all-targets` warnings.
+
+Code comments are written in French.
+
+### How it works
+
+- **Capture.** The audio thread writes into a preallocated buffer, with no lock and no
+  allocation. When the take ends, it hands the analysis over to a background task.
+- **Pitch.** The YIN algorithm (de Cheveigné and Kawahara, 2002): the difference function is
+  computed by FFT, then normalised; the period is refined by parabolic interpolation. A median
+  filter removes isolated octave jumps.
+- **Notes.** A note ends on a silence, when the pitch stays more than 0.75 semitone away from the
+  note's mean for 40 ms, or on a marked dip in level (re-attack). Its pitch is the median of the
+  curve, leaving out the attack and the end.
+
+- **Transposition.** TD-PSOLA: the note is cut into two-period grains, taken at the same phase
+  from one period to the next, then laid back closer together or further apart. The duration does
+  not change and each grain keeps its shape, hence its formants.
+- **Joins.** Notes less than 100 ms apart are processed in one go, so that the phase of the signal
+  stays continuous from one to the next: two notes transposed separately and then crossfaded
+  would click. After the last note of a group, the corrected signal returns to the pitch and
+  phase of the original within 60 ms, then a 10 ms fade hands back to it. As a consequence, an
+  unmodified note inside a group is resynthesised too: identical to the ear, but not bit for
+  bit.
+- **Time shifting.** The offsets of the notes define a piecewise-linear map between the time of
+  the take and the time heard (`TimeMap`). A moved note carries 50 ms before and after it; the
+  offset is absorbed further away, in a zone at least 80 ms long and twice the offset, where the
+  map has a slope other than 1. PSOLA then takes each output grain from the place in the take the
+  map points to, which stretches or shrinks the sound without changing its pitch. Wherever the
+  map is the identity for long enough, groups are separated and the original is left untouched.
+- **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms
+  moving average applied twice) and its vibrato (the rest). Each part is scaled, and the
+  transposition follows the resulting curve frame by frame.
+- **Playback.** The audio thread replaces the input with the corrected take only within the
+  ranges of the moved notes; it never waits for a lock.
+
+The thresholds are constants at the top of `src/analysis.rs`.
+
+### Tests
+
+```sh
+cargo test --lib
+```
+
+### Working on the interface without a host
+
+The standalone binary reads an environment variable to start in a given state:
+
+```sh
+TESSITURE_DEMO=1     cargo run -- -b dummy   # synthetic melody, already analysed
+TESSITURE_DEMO=arm   cargo run -- -b dummy   # take armed, capture running
+TESSITURE_DEMO=empty cargo run -- -b dummy   # no take
+TESSITURE_DEMO=edit  cargo run -- -b dummy   # moved notes, A minor scale
+TESSITURE_NO_HOVER=1 …                       # ignore the mouse pointer, for screenshots
+```
+
+Without `-b dummy`, it connects to JACK or ALSA.
+
+### Translating
+
+All interface texts live in `src/i18n.rs`, one `Strings` structure per language. To add a
+language: a variant in `Lang`, its code in `ALL`, `code()` and `strings()`, then a translated copy
+of the structure. The compiler rejects an incomplete translation. To try a language without
+changing the system's:
+
+```sh
+LC_ALL=fr_FR.UTF-8 TESSITURE_DEMO=1 cargo run -- -b dummy
+```
+
+The documentation lives in two files that must be kept in sync: `README.md` (English) and
+`README.fr.md` (French).
+
+### To do
+
+To check in a host (Bitwig Studio first):
+
+- Bouncing a corrected track gives the corrected audio.
+
+Before a first release:
+
+- Fill in the project URL and the contact in `src/lib.rs` (`URL`, `EMAIL`). The vendor
+  (`r3dlight`) and the CLAP identifier (`org.r3dlight.tessiture`) are set: the identifier must
+  not change any more, or existing projects will no longer find the plugin.
+- Put the project under version control and publish it; then point the "README" link of the
+  manuals to the project page, and rebuild the HTML pages.
+- Validate the plugin with [clap-validator](https://github.com/free-audio/clap-validator) and in
+  several hosts; try the VST3 build, which nobody has loaded yet.
+- Tune the detection thresholds and listen to the corrections on real vocal takes: so far the
+  quality has only been measured on synthetic signals.
+- Publish binaries, so that users do not have to compile.
+
+Ideas for later:
+
+- Tell the host that the state changed after a correction, so that it offers to save.
+- Follow tempo and time-signature changes in the grid.
+- Show the shifted notes in the level display of the overview.
+- Export the corrected take as a WAV file from the plugin.
+- Quantise all the notes to the grid in one click, like "Correct all" does for pitch.
+- Keep the stereo image in corrected notes.
+
+## Licence
+
+Tessiture is distributed under the **GPL version 3 or later**; the text is in
+[LICENSE](LICENSE). This choice follows from the VST3 export: the VST3 bindings used by nih-plug
+are under the GPLv3.
+
+## Acknowledgements
+
+- [nih-plug](https://github.com/robbert-vdh/nih-plug) by Robbert van der Helm, for the plugin
+  framework and the CLAP and VST3 export.
+- [egui](https://github.com/emilk/egui) and [egui-baseview](https://github.com/BillyDM/egui-baseview)
+  for the interface.
+- [RustFFT](https://github.com/ejmahler/RustFFT) and [realfft](https://github.com/HEnquist/realfft)
+  for the Fourier transforms.
+- A. de Cheveigné and H. Kawahara, "YIN, a fundamental frequency estimator for speech and music",
+  *Journal of the Acoustical Society of America*, 2002.

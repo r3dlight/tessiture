@@ -1,0 +1,410 @@
+<img src="docs/logo.svg" alt="Tessiture" width="230">
+
+# Tessiture
+
+*[English](README.md) · Français*
+
+Éditeur de hauteur **monophonique** pour Linux, sous forme de plugin CLAP et VST3. Il capture une
+voix ou un instrument solo pendant la lecture de l'hôte, détecte les notes et les affiche dans un
+piano-roll, colorées selon leur justesse.
+
+Le projet est né d'un manque : il n'existe pas d'éditeur de hauteur note par note qui tourne
+nativement sous Linux dans un séquenceur comme Bitwig Studio.
+
+![L'interface de Tessiture avec une prise analysée](docs/tessiture.fr.png)
+
+## État du projet
+
+**En cours de développement, déjà utilisable.** Tessiture analyse une prise et permet de corriger
+ses notes : hauteur, calage sur une gamme, dérive et vibrato, placement dans le temps. Les notes corrigées sont rejouées
+pendant la lecture, le reste de l'audio traverse le plugin sans être modifié.
+
+| Étape | Contenu | État |
+|---|---|---|
+| 1 | Capture, détection de hauteur, découpage en notes, affichage | fait |
+| 2 | Édition : déplacer les notes, les caler sur le demi-ton, annuler, comparer avec l'original, lecture corrigée en synchro avec le transport | fait |
+| 2 bis | Caler sur une gamme, corriger la dérive et le vibrato à l'intérieur d'une note | fait |
+| 3 | Sauvegarde de la prise et des corrections dans le projet de l'hôte | fait |
+| 3 bis | Découpe et fusion de notes | fait |
+| 3 ter | Décalage des notes dans le temps (plus tôt ou plus tard), aimantation sur la grille de tempo de l'hôte | fait |
+
+Ce qui a été vérifié à ce stade :
+
+- Par les tests automatiques, sur des signaux de synthèse : détection, transposition, dérive et
+  vibrato, découpe et fusion, décalage dans le temps, grille de tempo, sauvegarde et rechargement
+  de l'état.
+- À la main dans Bitwig Studio sous Linux (CLAP), sur une vraie voix : capture, déplacement des
+  notes, calage sur une gamme, dérive et vibrato, « Tout corriger », découpe et fusion, décalage
+  dans le temps, aimantation sur la grille de tempo, réouverture d'un projet sauvegardé.
+- Pas encore confirmé dans un hôte : bounce d'une piste corrigée. Voir [la liste de ce qui reste à faire](#à-faire).
+
+### Ce que Tessiture ne fera pas
+
+- **La polyphonie.** Séparer les notes d'un accord est un tout autre problème. Tessiture vise une
+  source à une seule note à la fois.
+- **L'intégration ARA.** Le plugin fonctionne par capture : il enregistre ce qui passe pendant la
+  lecture, ce qui marche dans n'importe quel hôte CLAP ou VST3.
+
+## Fonctionnalités
+
+- Capture de l'entrée (mono ou stéréo, mixée en mono) calée sur le transport de l'hôte.
+- Détection de hauteur de 65 Hz à 1100 Hz environ, par trames de 5 ms.
+- Découpage en notes sur les changements de hauteur, les silences et les réattaques à la même
+  hauteur ; un vibrato reste dans une seule note.
+- Piano-roll : chaque note est dessinée à sa hauteur exacte, avec une épaisseur qui suit le
+  niveau, et la courbe de hauteur par-dessus.
+- Couleur selon l'écart au demi-ton le plus proche : vert (juste, moins de 8 cents environ),
+  ambre (approximatif, autour de 25 cents), rouge (faux, 40 cents et plus).
+- Info-bulle au survol d'une note : nom, écart en cents, durée.
+- Déplacement des notes à la souris, par demi-tons ou librement, jusqu'à une octave ; correction
+  de toutes les notes en un clic ; annulation.
+- Calage sur une gamme : chromatique, majeure, mineure, mineure harmonique, pentatoniques, dans
+  n'importe quelle tonalité.
+- Réglage de la dérive et du vibrato, note par note ou pour toute la prise.
+- Découpe et fusion de notes, pour rattraper une détection qui s'est trompée.
+- Décalage d'une note dans le temps, quand elle a été chantée en avance ou en retard.
+- Transposition qui conserve la durée et les formants (le timbre ne « monte » pas avec la note).
+- Lecture des notes corrigées en synchro avec le transport, et bouton pour réécouter l'original.
+- La prise et les corrections sont sauvegardées avec le projet de l'hôte.
+- Vue d'ensemble cliquable de toute la prise, tête de lecture, fenêtre redimensionnable.
+- Interface en français et en anglais.
+
+## Compatibilité
+
+Tessiture est un plugin CLAP et VST3 : en principe, il tourne dans tout hôte qui charge l'un de
+ces formats. **Seule la version CLAP dans Bitwig Studio sous Linux a réellement été essayée** :
+tout le reste, ci-dessous, se déduit des formats acceptés par chaque hôte et reste à vérifier.
+Les retours sont bienvenus.
+
+**Systèmes d'exploitation**
+
+- **Linux x86-64** : le seul système testé. Il faut X11 ou XWayland.
+- **Windows et macOS** : la bibliothèque sur laquelle le plugin est construit (nih-plug) les
+  prend en charge et le code n'a rien de spécifique à Linux, mais il n'y a jamais été compilé ni
+  lancé. Il faut le compiler sur chaque système ; sur macOS, il faut aussi signer le plugin pour
+  qu'il se charge sans avertissement.
+
+**Hôtes qui devraient convenir**
+
+| Hôte | Systèmes | Format |
+|---|---|---|
+| Bitwig Studio | Linux, Windows, macOS | CLAP (testé sous Linux) ou VST3 |
+| Reaper | Linux, Windows, macOS | CLAP ou VST3 |
+| Ardour, Mixbus | Linux, Windows, macOS | VST3 |
+| Qtractor, Zrythm | Linux | CLAP ou VST3 |
+| Renoise, Tracktion Waveform | Linux, Windows, macOS | VST3 |
+| Studio One | Windows, macOS (Linux en bêta) | VST3, CLAP sur les versions récentes |
+| Ableton Live, Cubase, Nuendo | Windows, macOS | VST3 |
+| FL Studio | Windows, macOS | VST3 ou CLAP |
+
+**Hôtes qui ne peuvent pas le charger**
+
+- **Logic Pro et GarageBand** n'acceptent que les Audio Units, que Tessiture ne fournit pas.
+- **Pro Tools** n'accepte que l'AAX, que Tessiture ne fournit pas non plus.
+
+**Ce que le plugin demande à l'hôte**
+
+- **La position de lecture.** La capture et la relecture corrigée sont calées dessus. Tous les
+  DAW courants la donnent, mais c'est le premier point à vérifier dans un nouvel hôte.
+- **Le tempo**, facultatif. Sans lui, la règle reste en secondes et les notes ne s'aimantent pas
+  sur la grille.
+- Rien d'autre : Tessiture fonctionne par capture, il n'a donc besoin d'aucune intégration
+  particulière comme ARA.
+
+## Installation
+
+Il n'y a pas encore de binaires publiés : il faut compiler.
+
+### Prérequis
+
+- Linux x86-64 avec X11 ou XWayland, et OpenGL.
+- [Rust](https://rustup.rs) et Cargo. Le projet a été compilé avec Rust 1.102 (nightly).
+- Les paquets de développement suivants (noms Debian, Ubuntu, Pop!_OS) :
+
+```sh
+sudo apt install build-essential pkg-config \
+    libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev \
+    libxkbcommon-dev libgl-dev libasound2-dev libjack-jackd2-dev
+```
+
+`libasound2-dev` et `libjack-jackd2-dev` ne servent qu'au binaire autonome.
+
+### Compilation
+
+```sh
+cargo xtask bundle tessiture --release
+```
+
+Les plugins sont créés dans `target/bundled/` : `Tessiture.clap` et `Tessiture.vst3`.
+
+### Mise en place
+
+```sh
+mkdir -p ~/.clap && cp target/bundled/Tessiture.clap ~/.clap/
+# ou, pour un hôte qui ne gère que le VST3 :
+mkdir -p ~/.vst3 && cp -r target/bundled/Tessiture.vst3 ~/.vst3/
+```
+
+N'installez qu'un des deux formats pour éviter les doublons dans la liste de l'hôte, puis relancez
+le scan des plugins.
+
+## Utilisation
+
+Un [manuel d'utilisation](docs/MANUEL.fr.md) complet reprend tout ce qui suit plus en détail.
+`docs/build-html.sh` en tire des pages HTML autonomes dans `docs/html/` (il faut pandoc ;
+l'apparence se règle dans `docs/manual.css`).
+
+1. Posez Tessiture sur la piste à analyser et ouvrez sa fenêtre.
+2. Cliquez sur **Capturer** : le bouton passe au rouge, la prise est armée.
+3. Lancez la lecture sur le passage voulu. La forme d'onde défile pendant la capture.
+4. Arrêtez la lecture (ou cliquez sur **Arrêter**) : l'analyse démarre et les notes apparaissent.
+
+**Effacer** oublie la prise. Une nouvelle capture remplace la précédente.
+
+### Corriger
+
+| Geste | Effet |
+|---|---|
+| Clic sur une note | La sélectionner ; un clic dans le vide désélectionne |
+| Glisser une note vers le haut ou le bas | La transposer ; elle se pose sur une note juste de la gamme |
+| Alt + glisser | Réglage fin, sans aimantation |
+| Glisser une note vers la gauche ou la droite | L'avancer ou la retarder, jusqu'à une demi-seconde ; son début s'aimante sur la grille de tempo |
+| Alt + glisser vers la gauche ou la droite | La placer librement, sans aimantation sur la grille |
+| Double-clic sur une note | La caler sur la note de la gamme la plus proche |
+| Clic droit sur une note | Ouvrir son menu : couper, fusionner, caler, remettre comme à l'origine |
+| **Tout corriger** | Caler toutes les notes sur la note de la gamme la plus proche |
+| **Annuler** | Revenir sur la dernière modification |
+| **Original** | Écouter la prise sans les corrections, pour comparer |
+
+**Gamme.** Les deux listes de la deuxième barre choisissent la tonique et la gamme. Les notes de
+la gamme sont éclaircies dans la grille, et tout calage (glisser, double-clic, « Tout corriger »)
+vise ces notes-là. En « Chromatique », toutes les notes sont permises. Les noms de notes sont en
+notation anglo-saxonne (C = do).
+
+**Dérive et vibrato.** Les deux curseurs dosent ce qui est conservé de la forme d'une note :
+à 100 % elle reste telle qu'elle a été chantée, à 0 % la dérive lente (une note qui monte ou
+descend peu à peu) ou le vibrato disparaît. Ils agissent sur la note sélectionnée, ou sur toutes
+les notes quand aucune n'est sélectionnée. La courbe blanche montre le résultat. Les deux à 0 %
+donnent une note parfaitement droite, donc un effet « robot » : descendez par paliers.
+
+**Couper et fusionner.** Quand la détection a réuni deux notes en une, ou coupé une note en
+deux, le menu du clic droit permet de la corriger. « Couper ici » coupe la note à l'endroit du
+clic ; chaque moitié garde les réglages de la note et se déplace ensuite seule. « Fusionner avec
+la précédente / la suivante » réunit deux notes séparées par moins de 150 ms ; la note obtenue se
+place à la hauteur qu'avait la plus longue des deux. Ni l'une ni l'autre ne change le son tant que
+vous ne déplacez rien, et les deux s'annulent comme le reste.
+
+**Placement dans le temps.** Glisser une note de côté l'avance ou la retarde. Un geste est soit
+une transposition, soit un décalage, selon son premier mouvement : une note ne glisse donc jamais
+dans le temps pendant que vous l'accordez. Une note entourée de silence se déplace entière et
+garde sa durée ; c'est le silence autour qui s'étire ou se resserre. Les notes qui se touchent
+partagent leurs frontières : une note prise dans une phrase se déplace donc entière elle aussi,
+en allongeant une voisine et en raccourcissant l'autre, sans qu'aucune puisse être comprimée à
+moins de 40 % de sa durée. Le contour laissé derrière montre où
+la note a été chantée, l'infobulle indique de combien de millisecondes elle a bougé, et
+« Remettre comme à l'origine », dans le menu du clic droit, la replace.
+
+**Grille de tempo.** Dès que l'hôte a donné son tempo (dès que le plugin a traité de l'audio), la
+règle compte les mesures au lieu des secondes et les lignes verticales suivent les mesures, les
+temps et leurs divisions, jusqu'à la double croche quand on zoome. Pendant qu'on glisse une note
+de côté, son début se pose sur la ligne la plus proche, ou revient là où il a été chanté si c'est
+plus près, et la ligne sur laquelle il est posé s'allume : zoomez pour une grille plus fine, tenez
+Alt pour placer la note librement. La grille suppose un tempo et
+une mesure constants sur la durée de la prise.
+
+Une note déplacée laisse son contour à sa place d'origine. Pour entendre le résultat, relancez la
+lecture sur le même passage : Tessiture remplace l'entrée par la version corrigée à l'endroit des
+notes déplacées. La piste doit donc rester à la même position qu'au moment de la capture ; si vous
+déplacez le clip, refaites la prise.
+
+### Obtenir une piste corrigée (bounce)
+
+Tessiture corrige à la lecture : pour figer le résultat dans un fichier audio, faites un bounce de
+la piste dans l'hôte, en prenant le signal **après** les périphériques. Dans Bitwig Studio, c'est
+un bounce « Pre-Fader » ou « Post-Fader » (pas « Pre-FX »), ou « Bounce in Place ». Le bounce doit
+couvrir le passage capturé, à la même position. Vérifiez que le bouton **Original** est éteint et
+que la capture n'est pas armée.
+
+### Sauvegarde
+
+La prise et les corrections sont enregistrées dans l'état du plugin, donc dans le projet de l'hôte
+à chaque sauvegarde, et retrouvées à la réouverture, découpage des notes compris. La prise y est stockée en 16 bits mono, soit
+environ 6 Mo par minute à 48 kHz avant compression. Si le projet est rouvert à une autre fréquence
+d'échantillonnage, la prise est abandonnée : ses positions ne correspondraient plus au transport.
+
+### Navigation
+
+| Geste | Effet |
+|---|---|
+| Molette | Défiler en hauteur |
+| Maj + molette | Défiler dans le temps |
+| Ctrl + molette | Zoomer dans le temps, autour du pointeur |
+| Ctrl + Maj + molette | Zoomer en hauteur |
+| Glisser | Déplacer la vue |
+| Double-clic, ou « Tout voir » | Recadrer sur toute la prise |
+| Clic ou glisser dans la vue d'ensemble | Aller à cet endroit |
+
+Les noms de notes suivent la convention de Bitwig : le do central (note MIDI 60) est **C3**.
+
+### Langue
+
+L'interface suit la langue du système (variables `LC_ALL`, `LC_MESSAGES`, `LANG`) : français si
+elle commence par `fr`, anglais sinon. Le bouton **FR / EN** en haut à droite permet d'en changer ;
+le choix est enregistré avec l'état du plugin, donc avec le projet de l'hôte.
+
+## Limites actuelles
+
+- L'hôte n'est pas prévenu qu'une correction a modifié l'état du plugin : pensez à sauvegarder le
+  projet vous-même.
+- La prise est gardée en 16 bits : c'est ce que vous entendez dans les notes corrigées (le reste
+  de la piste n'est pas touché).
+- Une note corrigée est jouée en mono sur tous les canaux (la capture est mono) ; le reste de la
+  piste garde sa stéréo.
+- La qualité de la transposition n'a été mesurée que sur des signaux de synthèse ; elle est
+  pensée pour de petites corrections, pas pour de grands intervalles.
+- La grille de tempo suppose un tempo et une mesure constants ; avec une automation de tempo,
+  les lignes s'écartent de celles de l'hôte.
+- Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
+
+- Une seule prise à la fois, de 5 minutes au maximum.
+- Chaque instance réserve la mémoire de la prise dès son chargement (environ 58 Mo à 48 kHz).
+- Un saut ou une boucle du transport pendant la capture n'est pas géré : la prise continue comme
+  si la lecture était linéaire.
+- Seul Linux a été essayé. nih-plug gère aussi Windows et macOS, mais rien n'a été testé.
+
+## Développement
+
+### Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `src/analysis.rs` | Détection de hauteur et découpage en notes. Indépendant du plugin, testé seul. |
+| `src/capture.rs` | Tampon de capture sans verrou et état partagé entre les threads. |
+| `src/editor.rs` | Interface (egui). |
+| `src/i18n.rs` | Textes de l'interface, par langue. |
+| `src/grid.rs` | Grille de tempo de l'hôte : mesures, temps, divisions, ligne la plus proche. |
+| `src/shift.rs` | Transposition et décalage dans le temps des notes (TD-PSOLA), dérive et vibrato, mélange avec la prise. |
+| `src/scale.rs` | Gammes et calage d'une hauteur sur une gamme. |
+| `src/persist.rs` | Sauvegarde de la prise et des corrections dans l'état du plugin. |
+| `src/lib.rs` | Le plugin : capture dans le thread audio, lancement de l'analyse en tâche de fond. |
+| `src/main.rs` | Binaire autonome. |
+| `xtask/` | Outil de création des bundles CLAP et VST3 de nih-plug. |
+| `docs/` | Manuels d'utilisation (`MANUAL.md`, `MANUEL.fr.md`), leur conversion en HTML (`build-html.sh`, `manual.css`, `links.lua`, résultat dans `html/`), logo (`logo.svg`, `icon.svg` carré) et captures d'écran. |
+
+Le code est mis en forme avec `cargo fmt` et ne produit aucun avertissement avec
+`cargo clippy --all-targets`.
+
+### Comment ça marche
+
+- **Capture.** Le thread audio écrit dans un tampon préalloué, sans verrou ni allocation. Quand la
+  prise se termine, il confie l'analyse à une tâche de fond.
+- **Hauteur.** Algorithme YIN (de Cheveigné et Kawahara, 2002) : la fonction de différence est
+  calculée par FFT, puis normalisée ; la période est affinée par interpolation parabolique. Un
+  filtre médian élimine les sauts d'octave isolés.
+- **Notes.** Une note se termine sur un silence, quand la hauteur s'écarte de plus de 0,75
+  demi-ton de sa moyenne pendant 40 ms, ou sur un creux de niveau marqué (réattaque). Sa hauteur
+  est la médiane de la courbe, hors attaque et fin.
+
+- **Transposition.** TD-PSOLA : la note est découpée en grains de deux périodes, pris à la même
+  phase d'une période à l'autre, puis recollés plus serrés ou plus espacés. La durée ne change pas
+  et chaque grain garde sa forme, donc ses formants.
+- **Raccords.** Les notes séparées par moins de 100 ms sont traitées d'un seul tenant, pour que la
+  phase du signal reste continue de l'une à l'autre : deux notes transposées séparément puis
+  fondues claqueraient. Après la dernière note d'un groupe, le signal corrigé revient en 60 ms à
+  la hauteur et à la phase de l'original, puis un fondu de 10 ms lui rend la main. Conséquence :
+  une note non modifiée prise dans un groupe est resynthétisée elle aussi, à l'identique à
+  l'oreille mais pas au bit près.
+- **Décalage dans le temps.** Les décalages des notes définissent une correspondance linéaire par
+  morceaux entre le temps de la prise et le temps entendu (`TimeMap`). Une note décalée emporte
+  50 ms avant et après elle ; le décalage est absorbé plus loin, dans une zone d'au moins 80 ms et
+  du double du décalage, où la pente de la correspondance n'est plus 1. PSOLA prend alors chaque
+  grain de sortie à l'endroit de la prise que désigne la correspondance, ce qui étire ou resserre
+  le son sans changer sa hauteur. Partout où la correspondance reste l'identité assez longtemps,
+  les groupes sont séparés et l'original n'est pas touché.
+- **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
+  moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
+  suit la courbe obtenue trame par trame.
+- **Lecture.** Le thread audio remplace l'entrée par la prise corrigée uniquement dans les plages
+  des notes déplacées ; il n'attend jamais un verrou.
+
+Les seuils sont des constantes en tête de `src/analysis.rs`.
+
+### Tests
+
+```sh
+cargo test --lib
+```
+
+### Mettre au point l'interface sans hôte
+
+Le binaire autonome accepte une variable d'environnement pour démarrer dans un état donné :
+
+```sh
+TESSITURE_DEMO=1     cargo run -- -b dummy   # mélodie de synthèse déjà analysée
+TESSITURE_DEMO=arm   cargo run -- -b dummy   # prise armée, capture en cours
+TESSITURE_DEMO=empty cargo run -- -b dummy   # aucune prise
+TESSITURE_DEMO=edit  cargo run -- -b dummy   # notes déplacées, gamme de la mineur
+TESSITURE_NO_HOVER=1 …                       # ignore le pointeur, pour les captures d'écran
+```
+
+Sans `-b dummy`, il se branche sur JACK ou ALSA.
+
+### Traduire
+
+Tous les textes de l'interface sont dans `src/i18n.rs`, une structure `Strings` par langue. Pour
+ajouter une langue : une variante dans `Lang`, son code dans `ALL`, `code()` et `strings()`, puis
+une copie traduite de la structure. Le compilateur refuse une traduction incomplète. Pour essayer
+une langue sans changer celle du système :
+
+```sh
+LC_ALL=en_US.UTF-8 TESSITURE_DEMO=1 cargo run -- -b dummy
+```
+
+La documentation existe en deux fichiers à tenir synchronisés : `README.md` (anglais) et
+`README.fr.md` (français).
+
+### À faire
+
+À vérifier dans un hôte (Bitwig Studio d'abord) :
+
+- Le bounce d'une piste corrigée donne bien l'audio corrigé.
+
+Avant une première publication :
+
+- Renseigner l'adresse du projet et le contact dans `src/lib.rs` (`URL`, `EMAIL`). L'éditeur
+  (`r3dlight`) et l'identifiant CLAP (`org.r3dlight.tessiture`) sont fixés : l'identifiant ne
+  doit plus changer, sinon les projets existants ne retrouvent plus le plugin.
+- Mettre le projet sous gestion de versions et le publier ; faire alors pointer le lien
+  « README » des manuels vers la page du projet, et régénérer les pages HTML.
+- Valider le plugin avec [clap-validator](https://github.com/free-audio/clap-validator) et dans
+  plusieurs hôtes ; essayer la version VST3, que personne n'a encore chargée.
+- Régler les seuils de détection et écouter les corrections sur de vraies prises de voix : la
+  qualité n'a été mesurée jusqu'ici que sur des signaux de synthèse.
+- Publier des binaires, pour éviter aux utilisateurs de compiler.
+
+Idées pour la suite :
+
+- Prévenir l'hôte que l'état a changé après une correction, pour qu'il propose de sauvegarder.
+- Suivre les changements de tempo et de mesure dans la grille.
+- Montrer les notes décalées dans le niveau de la vue d'ensemble.
+- Exporter la prise corrigée en fichier WAV depuis le plugin.
+- Caler toutes les notes sur la grille en un clic, comme « Tout corriger » le fait pour la
+  hauteur.
+- Conserver la stéréo dans les notes corrigées.
+
+## Licence
+
+Tessiture est distribué sous licence **GPL version 3 ou ultérieure** ; le texte est dans
+[LICENSE](LICENSE). Ce choix est imposé par l'export VST3 : les liaisons VST3 utilisées par
+nih-plug sont sous GPLv3.
+
+## Remerciements
+
+- [nih-plug](https://github.com/robbert-vdh/nih-plug) de Robbert van der Helm, pour le cadre de
+  plugin et l'export CLAP et VST3.
+- [egui](https://github.com/emilk/egui) et [egui-baseview](https://github.com/BillyDM/egui-baseview)
+  pour l'interface.
+- [RustFFT](https://github.com/ejmahler/RustFFT) et [realfft](https://github.com/HEnquist/realfft)
+  pour les transformées de Fourier.
+- A. de Cheveigné et H. Kawahara, « YIN, a fundamental frequency estimator for speech and music »,
+  *Journal of the Acoustical Society of America*, 2002.
