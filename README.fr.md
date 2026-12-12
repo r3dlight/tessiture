@@ -42,7 +42,10 @@ Ce qui a été vérifié à ce stade :
 
 ## Fonctionnalités
 
-- Capture de l'entrée (mono ou stéréo, mixée en mono) calée sur le transport de l'hôte.
+- Capture de l'entrée, mono ou stéréo, telle que l'hôte la fournit (32 bits flottants), calée sur le
+  transport de l'hôte.
+- Une note corrigée d'une piste stéréo garde sa place entre les enceintes : chaque canal est corrigé
+  pour lui-même, aux mêmes instants.
 - Détection de hauteur de 65 Hz à 1100 Hz environ, par trames de 5 ms.
 - Découpage en notes sur les changements de hauteur, les silences et les réattaques à la même
   hauteur. Un vibrato reste dans une seule note.
@@ -229,9 +232,10 @@ que la capture n'est pas armée.
 
 La prise et les corrections sont enregistrées dans l'état du plugin, donc dans le projet de l'hôte à
 chaque sauvegarde, et retrouvées à la réouverture, découpage des notes compris. La prise y est
-stockée en 16 bits mono, soit environ 6 Mo par minute à 48 kHz avant compression. Si le projet est
-rouvert à une autre fréquence d'échantillonnage, la prise est abandonnée, car ses positions ne
-correspondraient plus au transport.
+stockée telle que l'hôte l'a fournie, en 32 bits flottants, mono ou stéréo. Cela représente environ
+12 Mo par minute et par canal à 48 kHz avant compression. Une piste stéréo qui porte le même signal
+sur ses deux canaux est stockée en mono. Si le projet est rouvert à une autre fréquence
+d'échantillonnage, la prise est abandonnée, car ses positions ne correspondraient plus au transport.
 
 ### Navigation
 
@@ -259,10 +263,10 @@ l'hôte.
 - Pour prévenir l'hôte qu'une correction a modifié le projet, le plugin fait avancer un paramètre
   caché. Bitwig Studio propose alors de sauvegarder, mais d'autres hôtes peuvent ne pas le faire.
   Dans le doute, sauvegardez le projet vous-même.
-- La prise est gardée en 16 bits, et c'est ce que vous entendez dans les notes corrigées. Le reste
-  de la piste n'est pas touché.
-- Une note corrigée est jouée en mono sur tous les canaux, parce que la capture est mono. Le reste
-  de la piste garde sa stéréo.
+- La hauteur d'une prise stéréo est lue sur le mélange de ses deux canaux, et les deux canaux
+  reçoivent la même correction. Cela convient à une voix enregistrée ou traitée en stéréo, pas à
+  deux sources différentes à gauche et à droite.
+- Le tampon de capture contient cinq minutes et occupe environ 58 Mo de mémoire par canal à 48 kHz.
 - La qualité de la transposition n'a été mesurée que sur des signaux de synthèse. Elle est pensée
   pour de petites corrections, pas pour de grands intervalles.
 - La grille de tempo suppose un tempo et une mesure constants. Avec une automation de tempo, les
@@ -424,7 +428,6 @@ Idées pour la suite :
 - Suivre les changements de tempo et de mesure dans la grille.
 - Montrer les notes décalées dans le niveau de la vue d'ensemble.
 - Exporter la prise corrigée en fichier WAV depuis le plugin.
-- Conserver la stéréo dans les notes corrigées.
 
 ## Licence
 

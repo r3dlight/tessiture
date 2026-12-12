@@ -165,15 +165,27 @@ impl Plugin for Tessiture {
 
     fn initialize(
         &mut self,
-        _audio_io_layout: &AudioIOLayout,
+        audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
         _context: &mut impl InitContext<Self>,
     ) -> bool {
         // The capture buffer and the analysed take (which may have been reloaded with the project)
         // are kept as long as the sample rate does not change.
+        // A stereo track is captured channel by channel, so that a corrected note keeps its place
+        // in the stereo image.
+        let channels = audio_io_layout
+            .main_input_channels
+            .map_or(1, |count| count.get() as usize);
         let mut current = self.shared.capture.lock();
-        if current.sample_rate != buffer_config.sample_rate || current.capacity() == 0 {
-            *current = Arc::new(CaptureBuffer::new(buffer_config.sample_rate, MAX_CAPTURE_SECONDS));
+        if current.sample_rate != buffer_config.sample_rate
+            || current.capacity() == 0
+            || current.channels() != channels.clamp(1, 2)
+        {
+            *current = Arc::new(CaptureBuffer::with_channels(
+                buffer_config.sample_rate,
+                MAX_CAPTURE_SECONDS,
+                channels,
+            ));
         }
         self.capture = current.clone();
         drop(current);
@@ -220,12 +232,12 @@ impl Plugin for Tessiture {
         let mut full = false;
         if self.capturing && armed && playing {
             let channels = buffer.as_slice_immutable();
-            let gain = 1.0 / channels.len().max(1) as f32;
-            for index in 0..buffer.samples() {
-                let mono: f32 = channels.iter().map(|channel| channel[index]).sum();
-                if !self.capture.push(mono * gain) {
-                    full = true;
-                    break;
+            if let (Some(left), Some(right)) = (channels.first(), channels.last()) {
+                for (&left, &right) in left.iter().zip(right.iter()) {
+                    if !self.capture.push_stereo(left, right) {
+                        full = true;
+                        break;
+                    }
                 }
             }
         }

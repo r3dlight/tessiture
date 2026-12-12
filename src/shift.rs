@@ -134,7 +134,18 @@ fn moving_average(values: &[f32], half: usize) -> Vec<f32> {
 pub struct Segment {
     /// Position of the first sample in the take.
     pub start: usize,
-    pub samples: Vec<f32>,
+    /// One signal per channel of the take, all of the same length.
+    pub channels: Vec<Vec<f32>>,
+}
+
+impl Segment {
+    pub fn len(&self) -> usize {
+        self.channels.first().map_or(0, Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 pub fn fade_len(sample_rate: f32) -> usize {
@@ -411,7 +422,7 @@ pub fn shift_note(analysis: &Analysis, index: usize, edit: NoteEdit) -> Segment 
         Some(group) => render_group(analysis, group, &edits, &plan.map),
         None => Segment {
             start: 0,
-            samples: Vec::new(),
+            channels: Vec::new(),
         },
     }
 }
@@ -493,18 +504,29 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         let frame = (sample + analysis.hop / 2) / analysis.hop.max(1);
         analysis.pitch.get(frame).is_some_and(|pitch| !pitch.is_nan())
     };
+    // The grains are placed once, on the mono mix the pitch was detected on, then every channel is
+    // cut and laid back at the same places: the channels stay in phase with each other, and the
+    // stereo image is the one of the take.
+    let grains = place_grains(
+        &analysis.samples,
+        from,
+        to,
+        &ratio_at,
+        &period_at,
+        &source_of,
+        &voiced_at,
+        Some(landing),
+    );
     Segment {
         start: from,
-        samples: shift_segment(
-            &analysis.samples,
-            from,
-            to,
-            &ratio_at,
-            &period_at,
-            &source_of,
-            &voiced_at,
-            Some(landing),
-        ),
+        channels: analysis
+            .channels()
+            .into_iter()
+            .map(|channel| match &grains {
+                Some(grains) => grains.lay(channel),
+                None => channel[from..to].to_vec(),
+            })
+            .collect(),
     }
 }
 
@@ -541,25 +563,94 @@ pub fn shift_segment(
     voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
 ) -> Vec<f32> {
+    match place_grains(samples, from, to, ratio_at, period_at, source_of, voiced_at, landing) {
+        Some(grains) => grains.lay(samples),
+        None => samples[from..to].to_vec(),
+    }
+}
+
+/// A grain: the two periods of the take around `centre`, laid back around `position`.
+struct Grain {
+    position: f32,
+    centre: f32,
+    period: f32,
+}
+
+/// Where the grains of `from..to` are taken and laid back. Nothing here depends on the channel:
+/// the same grains serve all the channels of a take.
+struct Grains {
+    from: usize,
+    to: usize,
+    grains: Vec<Grain>,
+    /// For each sample, the sum of the windows of the grains that cover it.
+    weights: Vec<f32>,
+    /// For each sample, what the sum of the grains is divided by.
+    scale: Vec<f32>,
+}
+
+impl Grains {
+    /// Cuts the grains out of a channel of the take and lays them back.
+    fn lay(&self, samples: &[f32]) -> Vec<f32> {
+        let (from, to) = (self.from, self.to);
+        let at = |position: f32| -> f32 {
+            // Interpolated read, zero outside the take.
+            let floor = position.floor();
+            let index = floor as isize;
+            let fraction = position - floor;
+            let read = |i: isize| {
+                if i >= 0 && (i as usize) < samples.len() {
+                    samples[i as usize]
+                } else {
+                    0.0
+                }
+            };
+            read(index) * (1.0 - fraction) + read(index + 1) * fraction
+        };
+        let mut sum = vec![0.0f32; to - from];
+        for grain in &self.grains {
+            let first = (grain.position - grain.period).ceil().max(from as f32) as usize;
+            let last = ((grain.position + grain.period).floor() as isize).min(to as isize - 1);
+            let mut n = first;
+            while (n as isize) <= last {
+                let offset = n as f32 - grain.position;
+                let window = 0.5 * (1.0 + (std::f32::consts::PI * offset / grain.period).cos());
+                sum[n - from] += window * at(grain.centre + offset);
+                n += 1;
+            }
+        }
+        // Where no grain lands (before the first mark), the original is recovered smoothly.
+        (0..to - from)
+            .map(|i| {
+                let blend = (self.weights[i] / 0.5).min(1.0);
+                let shifted = if self.weights[i] > 1.0e-6 {
+                    sum[i] / self.scale[i]
+                } else {
+                    0.0
+                };
+                samples[from + i] + blend * (shifted - samples[from + i])
+            })
+            .collect()
+    }
+}
+
+/// Decides where the grains of `samples[from..to]` are taken and laid back; see [`shift_segment`].
+/// `None` if the passage is too short to hold two pitch marks.
+#[allow(clippy::too_many_arguments)]
+fn place_grains(
+    samples: &[f32],
+    from: usize,
+    to: usize,
+    ratio_at: &dyn Fn(usize) -> (f32, f32),
+    period_at: &dyn Fn(usize) -> f32,
+    source_of: &dyn Fn(f32) -> f32,
+    voiced_at: &dyn Fn(usize) -> bool,
+    landing: Option<Landing>,
+) -> Option<Grains> {
     let length = to - from;
     let marks = pitch_marks(samples, from, to, period_at);
     if marks.len() < 2 {
-        return samples[from..to].to_vec();
+        return None;
     }
-    let at = |position: f32| -> f32 {
-        // Interpolated read, zero outside the take.
-        let floor = position.floor();
-        let index = floor as isize;
-        let fraction = position - floor;
-        let read = |i: isize| {
-            if i >= 0 && (i as usize) < samples.len() {
-                samples[i as usize]
-            } else {
-                0.0
-            }
-        };
-        read(index) * (1.0 - fraction) + read(index + 1) * fraction
-    };
     let nearest_mark = |position: f32, mut index: usize| -> usize {
         while index + 1 < marks.len()
             && (marks[index + 1] as f32 - position).abs() <= (marks[index] as f32 - position).abs()
@@ -569,7 +660,7 @@ pub fn shift_segment(
         index
     };
 
-    let mut sum = vec![0.0f32; length];
+    let mut grains = Vec::new();
     let mut weights = vec![0.0f32; length];
     // Scattered grains are unrelated to each other: they add up in power, not in amplitude.
     let mut squares = vec![0.0f32; length];
@@ -597,13 +688,17 @@ pub fn shift_segment(
             let draw = (random >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
             (origin + scatter * SCATTER_PERIODS * period * draw, scatter)
         };
+        grains.push(Grain {
+            position,
+            centre,
+            period,
+        });
         let first = (position - period).ceil().max(from as f32) as usize;
         let last = ((position + period).floor() as isize).min(to as isize - 1);
         let mut n = first;
         while (n as isize) <= last {
             let offset = n as f32 - position;
             let window = 0.5 * (1.0 + (std::f32::consts::PI * offset / period).cos());
-            sum[n - from] += window * at(centre + offset);
             weights[n - from] += window;
             squares[n - from] += window * window;
             scattered[n - from] += window * scatter;
@@ -646,19 +741,23 @@ pub fn shift_segment(
         }
     }
 
-    // Where no grain lands (before the first mark), the original is recovered smoothly.
-    (0..length)
+    let scale = (0..length)
         .map(|i| {
-            let blend = (weights[i] / 0.5).min(1.0);
-            let shifted = if weights[i] > 1.0e-6 {
+            if weights[i] > 1.0e-6 {
                 let scatter = scattered[i] / weights[i];
-                sum[i] / (weights[i] * (1.0 - scatter) + squares[i].sqrt() * scatter)
+                weights[i] * (1.0 - scatter) + squares[i].sqrt() * scatter
             } else {
-                0.0
-            };
-            samples[from + i] + blend * (shifted - samples[from + i])
+                1.0
+            }
         })
-        .collect()
+        .collect();
+    Some(Grains {
+        from,
+        to,
+        grains,
+        weights,
+        scale,
+    })
 }
 
 /// Places one mark per period, from two periods before `from` to two periods after `to`. Each mark
@@ -723,20 +822,23 @@ fn pitch_marks(samples: &[f32], from: usize, to: usize, period_at: &dyn Fn(usize
     marks
 }
 
-/// Mixes the rendered groups into the original signal. Returns the full signal and the ranges
-/// (sorted, disjoint) where it differs from the original; nothing if there is no group.
-pub fn mix(analysis: &Analysis, segments: &[&Segment]) -> (Vec<f32>, Vec<(usize, usize)>) {
+/// Mixes the rendered groups into the original signal. Returns the full signal, channel by channel,
+/// and the ranges (sorted, disjoint) where it differs from the original; nothing if there is no
+/// group.
+pub fn mix(analysis: &Analysis, segments: &[&Segment]) -> (Vec<Vec<f32>>, Vec<(usize, usize)>) {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     if segments.is_empty() {
         return (Vec::new(), ranges);
     }
     let fade = fade_len(analysis.sample_rate) as f32;
-    let mut wet = analysis.samples.to_vec();
+    let mut wet: Vec<Vec<f32>> = analysis.channels().into_iter().map(<[f32]>::to_vec).collect();
     for segment in segments {
-        let (from, to) = (segment.start, segment.start + segment.samples.len());
-        for t in from..to.min(wet.len()) {
-            let weight = ((t - from).min(to - t) as f32 / fade).min(1.0);
-            wet[t] += weight * (segment.samples[t - from] - wet[t]);
+        let (from, to) = (segment.start, segment.start + segment.len());
+        for (wet, rendered) in wet.iter_mut().zip(&segment.channels) {
+            for t in from..to.min(wet.len()) {
+                let weight = ((t - from).min(to - t) as f32 / fade).min(1.0);
+                wet[t] += weight * (rendered[t - from] - wet[t]);
+            }
         }
         match ranges.last_mut() {
             Some(last) if from <= last.1 => last.1 = last.1.max(to),
@@ -754,6 +856,12 @@ mod tests {
     use crate::analysis::{analyze, synth_melody};
 
     const SR: f32 = 48_000.0;
+
+    /// The mix of a mono take, as a single signal.
+    fn mix(analysis: &Analysis, segments: &[&Segment]) -> (Vec<f32>, Vec<(usize, usize)>) {
+        let (mut wet, ranges) = super::mix(analysis, segments);
+        (wet.pop().unwrap_or_default(), ranges)
+    }
 
     /// Note indices of each group.
     fn groups(analysis: &Analysis, edits: &[NoteEdit]) -> Vec<Range<usize>> {

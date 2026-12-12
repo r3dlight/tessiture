@@ -1,8 +1,8 @@
 //! Saving the take and the corrections with the plugin state, hence with the host project.
 //!
-//! The take is stored as 16-bit PCM. For a reloaded project to find exactly the same notes, the
-//! analysis always works on the take as it comes out of that format (see [`quantize`]): the
-//! corrections, identified by the index of their note, then land in the right place.
+//! The take is stored as 32-bit floats, the format the host hands it over in: what is reloaded is
+//! the take bit for bit. The analysis therefore finds exactly the same notes, and the corrections,
+//! identified by the index of their note, land in the right place.
 
 use crate::capture::Shared;
 use base64::engine::general_purpose::STANDARD;
@@ -18,8 +18,13 @@ pub struct SavedTake {
     pub sample_rate: f32,
     /// Transport position (in samples) at the start of the take.
     pub start_pos: i64,
-    /// Mono samples, 16-bit little-endian, as base64.
+    /// The take as projects saved it before it was kept in full: mono, 16-bit little-endian, as
+    /// base64. Only read, never written, and only if `channels` is empty.
+    #[serde(default)]
     pub pcm: String,
+    /// The channels of the take (one, or two for a stereo take), as 32-bit floats; see [`encode`].
+    #[serde(default)]
+    pub channels: Vec<String>,
     /// Segmentation into notes (first frame, frame after the last), which the user may have
     /// retouched. Empty in projects saved before splitting and merging existed: the analysis then
     /// redoes the segmentation.
@@ -38,38 +43,63 @@ pub struct SavedTake {
     pub time: Vec<f32>,
 }
 
-fn to_i16(sample: f32) -> i16 {
-    (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16
-}
-
-fn from_i16(value: i16) -> f32 {
-    value as f32 / 32_767.0
-}
-
-/// Brings samples to the values they will have after a round trip through saving.
-pub fn quantize(samples: &mut [f32]) {
-    for sample in samples {
-        *sample = from_i16(to_i16(*sample));
+impl SavedTake {
+    /// The channels of the saved take. `None` if there is no take or if it is damaged.
+    pub fn audio(&self) -> Option<Vec<Vec<f32>>> {
+        if self.channels.is_empty() {
+            return Some(vec![decode_16_bit(&self.pcm)?]);
+        }
+        let channels: Vec<Vec<f32>> = self
+            .channels
+            .iter()
+            .take(2)
+            .map(|channel| decode(channel))
+            .collect::<Option<_>>()?;
+        channels
+            .iter()
+            .all(|channel| channel.len() == channels[0].len())
+            .then_some(channels)
     }
 }
 
+/// A channel as base64. The bytes of the samples are grouped by rank (all the lowest bytes, then
+/// the next ones, up to the highest): nothing is lost, and the host, which compresses the state,
+/// makes it about a third smaller than with the samples one after the other.
 pub fn encode(samples: &[f32]) -> String {
-    let bytes: Vec<u8> = samples
-        .iter()
-        .flat_map(|&sample| to_i16(sample).to_le_bytes())
+    let bytes: Vec<u8> = (0..4)
+        .flat_map(|rank| samples.iter().map(move |sample| sample.to_le_bytes()[rank]))
         .collect();
     STANDARD.encode(bytes)
 }
 
-/// Returns `None` if the string is not valid base64.
-pub fn decode(pcm: &str) -> Option<Vec<f32>> {
+/// Returns `None` if the string is not valid base64. A value that is not a number becomes a zero.
+pub fn decode(channel: &str) -> Option<Vec<f32>> {
+    let bytes = STANDARD.decode(channel).ok()?;
+    let count = bytes.len() / 4;
+    Some(
+        (0..count)
+            .map(|index| {
+                f32::from_le_bytes([
+                    bytes[index],
+                    bytes[count + index],
+                    bytes[2 * count + index],
+                    bytes[3 * count + index],
+                ])
+            })
+            .map(|sample| if sample.is_finite() { sample } else { 0.0 })
+            .collect(),
+    )
+}
+
+/// Reads a take saved as 16-bit samples. Returns `None` if the string is not valid base64.
+fn decode_16_bit(pcm: &str) -> Option<Vec<f32>> {
     let bytes = STANDARD.decode(pcm).ok()?;
     Some(
         bytes
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|&pair| from_i16(i16::from_le_bytes(pair)))
+            .map(|&pair| i16::from_le_bytes(pair) as f32 / 32_767.0)
             .collect(),
     )
 }
@@ -100,17 +130,92 @@ mod tests {
     use crate::analysis::synth_melody;
     use crate::capture::CaptureBuffer;
 
+    /// A take as projects saved it before it was kept in full.
+    fn encode_16_bit(samples: &[f32]) -> String {
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|sample| ((sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes())
+            .collect();
+        STANDARD.encode(bytes)
+    }
+
+    /// Nothing is rounded or clipped on the way: not what is far below 16 bits, not what is above
+    /// full scale.
     #[test]
-    fn pcm_round_trips_and_quantizing_is_stable() {
-        let mut samples = vec![0.0, 0.123_456, -0.987_654, 1.0, -1.0, 1.7, -3.0, 1.0e-6];
-        quantize(&mut samples);
-        assert_eq!(samples[5], 1.0);
-        assert_eq!(samples[6], -1.0);
+    fn a_take_round_trips_bit_for_bit() {
+        let samples = vec![0.0, 0.123_456, -0.987_654, 1.0, -1.0, 1.7, -3.0, 1.0e-6, -2.5e-9];
         assert_eq!(decode(&encode(&samples)).unwrap(), samples);
-        let mut again = samples.clone();
-        quantize(&mut again);
-        assert_eq!(again, samples);
         assert!(decode("not base64!").is_none());
+        // What is not a number would spoil the analysis.
+        assert_eq!(
+            decode(&encode(&[0.5, f32::NAN, f32::INFINITY])).unwrap(),
+            vec![0.5, 0.0, 0.0]
+        );
+    }
+
+    /// A stereo take comes back with both of its channels, and is saved again identically.
+    #[test]
+    fn a_stereo_take_is_saved_with_both_channels() {
+        let rate = 44_100.0;
+        let left = synth_melody(rate, &[(57.3, 0.5, 0.1), (60.0, 0.4, 0.1)], 0.2);
+        let right: Vec<f32> = left.iter().map(|sample| sample * 0.3 + 1.0e-7).collect();
+        let original = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::with_channels(rate, 4.0, 2));
+        for (&l, &r) in left.iter().zip(&right) {
+            assert!(buffer.push_stereo(l, r));
+        }
+        *original.capture.lock() = buffer;
+        original.analyze_capture();
+        original.set_shift(1, -1.0);
+        original.render();
+        let saved = serde_json_like(&original.save());
+        assert_eq!(saved.channels.len(), 2);
+        assert!(saved.pcm.is_empty());
+
+        let reloaded = Shared::new();
+        reloaded.restore(&saved);
+        let restored = reloaded.analysis.lock().clone().expect("the take is restored");
+        assert_eq!(restored.channels(), vec![left.as_slice(), right.as_slice()]);
+        assert_eq!(restored.notes, original.analysis.lock().as_ref().unwrap().notes);
+        let (a, b) = (original.playback.lock(), reloaded.playback.lock());
+        assert_eq!(a.wet.len(), 2);
+        assert_eq!(a.wet, b.wet);
+        drop((a, b));
+        assert_eq!(reloaded.save(), saved);
+
+        // Channels that do not have the same length cannot be a take.
+        let mut damaged = saved.clone();
+        damaged.channels[1] = encode(&right[..right.len() / 2]);
+        reloaded.restore(&damaged);
+        assert!(reloaded.analysis.lock().is_none());
+    }
+
+    /// A project saved while the take was kept as 16-bit mono reloads with the same notes and the
+    /// same corrections, and is then saved in the current format without changing a sample.
+    #[test]
+    fn a_take_saved_as_16_bit_still_loads() {
+        let rate = 48_000.0;
+        let melody = [(57.3, 0.5, 0.1), (60.0, 0.4, 0.1), (63.6, 0.6, 0.1)];
+        let pcm = encode_16_bit(&synth_melody(rate, &melody, 0.2));
+        let samples = decode_16_bit(&pcm).unwrap();
+        let old = SavedTake {
+            sample_rate: rate,
+            start_pos: 777,
+            pcm,
+            shifts: vec![0.0, 1.5, 0.0],
+            ..SavedTake::default()
+        };
+        let reloaded = Shared::new();
+        reloaded.restore(&old);
+        let restored = reloaded.analysis.lock().clone().expect("the take is restored");
+        assert_eq!(*restored.samples, samples);
+        assert!(restored.stereo.is_none());
+        assert_eq!(restored.notes.len(), 3);
+        assert_eq!(reloaded.edits.lock().shifts, vec![0.0, 1.5, 0.0]);
+
+        let saved = reloaded.save();
+        assert!(saved.pcm.is_empty());
+        assert_eq!(saved.audio().unwrap(), vec![samples]);
     }
 
     /// A reloaded project gets back the take, the same notes, the corrections and the playback.
@@ -208,7 +313,7 @@ mod tests {
         shared.load_demo();
         let damaged = SavedTake {
             sample_rate: 48_000.0,
-            pcm: "###".into(),
+            channels: vec!["###".into()],
             ..SavedTake::default()
         };
         shared.restore(&damaged);
@@ -236,12 +341,16 @@ mod tests {
         let shared = Shared::new();
         shared.load_demo();
         let saved = shared.save();
-        let notes = saved.shifts.len();
+        let pcm = encode_16_bit(&saved.audio().unwrap()[0]);
+        // The notes of the take as it was stored then.
+        let notes = crate::analysis::analyze(&decode_16_bit(&pcm).unwrap(), saved.sample_rate, 0)
+            .notes
+            .len();
         let old_json = format!(
             r#"{{"sample_rate":{},"start_pos":{},"pcm":"{}","shifts":{:?}}}"#,
             saved.sample_rate,
             saved.start_pos,
-            saved.pcm,
+            pcm,
             vec![0.5f32; notes]
         );
         let old: SavedTake = deserialize_field(&old_json).unwrap();

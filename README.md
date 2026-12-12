@@ -41,7 +41,10 @@ What has been verified so far:
 
 ## Features
 
-- Captures the input (mono or stereo, mixed down to mono) aligned on the host transport.
+- Captures the input, mono or stereo, exactly as the host delivers it (32-bit float), aligned on the
+  host transport.
+- A corrected note of a stereo track keeps its place between the speakers: each channel is
+  corrected on its own, at the same instants.
 - Pitch detection from roughly 65 Hz to 1100 Hz, in 5 ms frames.
 - Note segmentation on pitch changes, silences and re-attacks at the same pitch. A vibrato stays
   within one note.
@@ -218,9 +221,10 @@ armed.
 
 The take and the corrections are stored in the plugin state, so they are written into the host
 project every time it is saved and restored when it is reopened, note boundaries included. The take
-is stored as 16-bit mono, about 6 MB per minute at 48 kHz before compression. If the project is
-reopened at another sample rate, the take is dropped, because its positions would no longer match
-the transport.
+is stored as the host delivered it, in 32-bit float, mono or stereo. That is about 12 MB per minute
+and per channel at 48 kHz before compression. A stereo track that carries the same signal on both
+channels is stored as mono. If the project is reopened at another sample rate, the take is dropped,
+because its positions would no longer match the transport.
 
 ### Navigation
 
@@ -247,10 +251,10 @@ corner switches it, and the choice is saved with the plugin state, so with the h
 - To tell the host that a correction changed the project, the plugin moves a hidden parameter.
   Bitwig Studio then offers to save, but other hosts may not. When in doubt, save the project
   yourself.
-- The take is kept as 16-bit, and that is what you hear in corrected notes. The rest of the track is
-  untouched.
-- A corrected note is played in mono on every channel, because the capture is mono. The rest of the
-  track keeps its stereo image.
+- The pitch of a stereo take is read from the mix of its two channels, and both channels receive
+  the same correction. That suits one voice recorded or processed in stereo, not two different
+  sources on the left and on the right.
+- The capture buffer holds five minutes and takes about 58 MB of memory per channel at 48 kHz.
 - The quality of the transposition has only been measured on synthetic signals. It is meant for
   small corrections, not for large intervals.
 - The tempo grid assumes a constant tempo and time signature. With tempo automation the lines drift
@@ -334,7 +338,7 @@ cargo test --lib
 
 `examples/diagnose.rs` analyses a WAV file, quantizes it on a grid at the given tempo and prints,
 note by note, the detected pitch, the time shift and how much the note is stretched. With a third
-argument it also writes the result as a WAV file. It is the quickest way to see what the engine does
+argument it also writes the result as a 32-bit float WAV file, with the channels of the source. It is the quickest way to see what the engine does
 with a recording that sounds wrong.
 
 ```sh
@@ -409,7 +413,6 @@ Ideas for later:
 - Follow tempo and time-signature changes in the grid.
 - Show the shifted notes in the level display of the overview.
 - Export the corrected take as a WAV file from the plugin.
-- Keep the stereo image in corrected notes.
 
 ## Licence
 

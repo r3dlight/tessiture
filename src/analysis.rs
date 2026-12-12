@@ -52,9 +52,12 @@ pub struct Analysis {
     pub rms: Vec<f32>,
     pub peak_rms: f32,
     pub notes: Vec<Note>,
-    /// The take itself, so that its notes can be transposed. Shared between versions of the
-    /// analysis that only differ in their segmentation.
+    /// The take itself, so that its notes can be transposed: its only channel, or the mono mix of
+    /// its two channels. Shared between versions of the analysis that only differ in their
+    /// segmentation.
     pub samples: Arc<Vec<f32>>,
+    /// The left and right channels of a stereo take; `None` if the take is mono.
+    pub stereo: Option<Arc<[Vec<f32>; 2]>>,
 }
 
 impl Analysis {
@@ -65,6 +68,19 @@ impl Analysis {
     /// The same take with another segmentation into notes.
     pub fn with_notes(&self, notes: Vec<Note>) -> Analysis {
         Analysis { notes, ..self.clone() }
+    }
+
+    /// The channels of the take, as they are played back: one for a mono take, two for a stereo one.
+    pub fn channels(&self) -> Vec<&[f32]> {
+        match &self.stereo {
+            Some(sides) => sides.iter().map(Vec::as_slice).collect(),
+            None => vec![self.samples.as_slice()],
+        }
+    }
+
+    /// Mono mix of two channels: what the analysis listens to in a stereo take.
+    pub fn mono_mix(left: &[f32], right: &[f32]) -> Vec<f32> {
+        left.iter().zip(right).map(|(l, r)| (l + r) * 0.5).collect()
     }
 
     /// The note that would cover frames `start..end`, or `None` if none of them has a pitch.
@@ -101,6 +117,21 @@ pub fn hz_to_midi(hz: f32) -> f32 {
     69.0 + 12.0 * (hz / 440.0).log2()
 }
 
+/// Full analysis of a take from its channels: one, or two of the same length. Two channels that
+/// carry the same signal make a mono take.
+pub fn analyze_channels(mut channels: Vec<Vec<f32>>, sample_rate: f32, start_pos: i64) -> Analysis {
+    let right = if channels.len() > 1 { channels.pop() } else { None };
+    let left = channels.pop().unwrap_or_default();
+    match right {
+        Some(right) if right != left => {
+            let mut analysis = analyze(&Analysis::mono_mix(&left, &right), sample_rate, start_pos);
+            analysis.stereo = Some(Arc::new([left, right]));
+            analysis
+        }
+        _ => analyze(&left, sample_rate, start_pos),
+    }
+}
+
 /// Full analysis of a mono take.
 pub fn analyze(samples: &[f32], sample_rate: f32, start_pos: i64) -> Analysis {
     let hop = ((sample_rate * HOP_SECONDS).round() as usize).max(1);
@@ -129,6 +160,7 @@ pub fn analyze(samples: &[f32], sample_rate: f32, start_pos: i64) -> Analysis {
         peak_rms,
         notes,
         samples: Arc::new(samples.to_vec()),
+        stereo: None,
     }
 }
 

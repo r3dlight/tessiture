@@ -1,12 +1,13 @@
 //! Offline check of a recording: analyses a WAV file, shifts every note onto a tempo grid and
 //! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav]
 use std::{env, fs};
-use tessiture::analysis::analyze;
+use tessiture::analysis::analyze_channels;
 use tessiture::capture::quantize_offsets;
 use tessiture::grid::Tempo;
 use tessiture::shift::{self, NoteEdit};
 
-fn read_wav(path: &str) -> (Vec<f32>, f32) {
+/// The channels of a WAV file (the first two at most) and its sample rate.
+fn read_wav(path: &str) -> (Vec<Vec<f32>>, f32) {
     let bytes = fs::read(path).expect("cannot read the file");
     let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
     let u32_at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
@@ -26,23 +27,21 @@ fn read_wav(path: &str) -> (Vec<f32>, f32) {
         } else if id == b"data" {
             let end = (body + size).min(bytes.len());
             let width = bits / 8;
-            let mut samples = Vec::new();
+            let mut samples = vec![Vec::new(); channels.min(2)];
             for frame in bytes[body..end].chunks_exact(width * channels) {
-                let mut sum = 0.0f32;
-                for sample in frame.chunks_exact(width) {
-                    sum += match (format, bits) {
+                for (channel, sample) in samples.iter_mut().zip(frame.chunks_exact(width)) {
+                    channel.push(match (format, bits) {
                         (1, 16) => i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32768.0,
                         (1, 24) => (i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8) as f32 / 8_388_608.0,
                         (1, 32) => i32::from_le_bytes(sample.try_into().unwrap()) as f32 / 2_147_483_648.0,
                         (3, 32) => f32::from_le_bytes(sample.try_into().unwrap()),
                         other => panic!("unsupported format {other:?}"),
-                    };
+                    });
                 }
-                samples.push(sum / channels as f32);
             }
             println!(
                 "{path}: format {format}, {channels} ch, {rate} Hz, {bits} bits, {:.1} s",
-                samples.len() as f32 / rate as f32
+                samples[0].len() as f32 / rate as f32
             );
             return (samples, rate as f32);
         }
@@ -51,32 +50,37 @@ fn read_wav(path: &str) -> (Vec<f32>, f32) {
     panic!("no data chunk");
 }
 
-fn write_wav(path: &str, samples: &[f32], rate: f32) {
+/// Writes the channels as 32-bit floats, so that nothing is lost on the way out.
+fn write_wav(path: &str, channels: &[Vec<f32>], rate: f32) {
     let mut out = Vec::new();
-    let data = samples.len() as u32 * 2;
+    let count = channels.len() as u32;
+    let data = channels[0].len() as u32 * count * 4;
     out.extend(b"RIFF");
     out.extend((36 + data).to_le_bytes());
     out.extend(b"WAVEfmt ");
     out.extend(16u32.to_le_bytes());
-    out.extend(1u16.to_le_bytes());
-    out.extend(1u16.to_le_bytes());
+    out.extend(3u16.to_le_bytes());
+    out.extend((count as u16).to_le_bytes());
     out.extend((rate as u32).to_le_bytes());
-    out.extend((rate as u32 * 2).to_le_bytes());
-    out.extend(2u16.to_le_bytes());
-    out.extend(16u16.to_le_bytes());
+    out.extend((rate as u32 * count * 4).to_le_bytes());
+    out.extend((count as u16 * 4).to_le_bytes());
+    out.extend(32u16.to_le_bytes());
     out.extend(b"data");
     out.extend(data.to_le_bytes());
-    for &sample in samples {
-        out.extend(((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    for index in 0..channels[0].len() {
+        for channel in channels {
+            out.extend(channel[index].to_le_bytes());
+        }
     }
     fs::write(path, out).expect("cannot write the file");
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let (samples, rate) = read_wav(&args[1]);
+    let (channels, rate) = read_wav(&args[1]);
     let bpm: f64 = args[2].parse().unwrap();
-    let analysis = analyze(&samples, rate, 0);
+    let analysis = analyze_channels(channels, rate, 0);
+    println!("{} take", if analysis.stereo.is_some() { "stereo" } else { "mono" });
     let hz = |midi: f32| 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
 
     let voiced = analysis.pitch.iter().filter(|p| !p.is_nan()).count();
@@ -156,9 +160,11 @@ fn main() {
             .map(|g| shift::render_group(&analysis, g, &edits, &plan.map))
             .collect();
         let (wet, ranges) = shift::mix(&analysis, &segments.iter().collect::<Vec<_>>());
-        let mut out = samples.clone();
+        let mut out: Vec<Vec<f32>> = analysis.channels().into_iter().map(<[f32]>::to_vec).collect();
         for (from, to) in ranges {
-            out[from..to].copy_from_slice(&wet[from..to]);
+            for (out, wet) in out.iter_mut().zip(&wet) {
+                out[from..to].copy_from_slice(&wet[from..to]);
+            }
         }
         write_wav(path, &out, rate);
         println!("written {path}");

@@ -218,7 +218,8 @@ on every track.
 
 - Tessiture tells the host that the project changed after each correction, but whether the host then
   offers to save depends on the host. When in doubt, **save it yourself** after working.
-- The take uses about 6 MB per minute in the project.
+- The take is kept exactly as the track delivered it, mono or stereo. It uses about 8 MB per minute
+  in the project for a mono source, and up to twice that for a stereo one.
 - If the project is reopened at another sample rate, the take is dropped and has to be captured
   again.
 
@@ -325,8 +326,8 @@ below follows from the formats each host accepts and still has to be checked. Re
 
 - One note at a time, so no chords and no polyphony.
 - The detection range is about 65 Hz to 1100 Hz (from the low C of a bass to a soprano's high C).
-- A corrected note is played in mono on every channel. The rest of the track keeps its stereo image.
-- The take is kept as 16-bit, and that is what you hear in corrected notes.
+- The pitch of a stereo take is read from the mix of its two channels, and both channels receive
+  the same correction. That suits one voice in stereo, not two different sources left and right.
 - The overview shows the waveform of the original take, not of the shifted notes.
 - The plugin is young, and the quality of the correction has mostly been measured on synthetic
   sounds. Feedback on real voices is welcome.

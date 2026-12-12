@@ -12,24 +12,38 @@ use std::sync::Arc;
 /// Maximum length of a take.
 pub const MAX_CAPTURE_SECONDS: f32 = 300.0;
 
-/// Preallocated mono buffer. The audio thread writes to it without locking or allocating; the other
-/// threads read it back up to `len()`.
+/// Preallocated buffer of one or two channels, which keeps the samples exactly as the host gave
+/// them. The audio thread writes to it without locking or allocating; the other threads read it
+/// back up to `len()`.
 pub struct CaptureBuffer {
-    data: Box<[AtomicU32]>,
+    /// One buffer per channel, all of the same length.
+    data: Vec<Box<[AtomicU32]>>,
     len: AtomicUsize,
     start_pos: AtomicI64,
     pub sample_rate: f32,
 }
 
 impl CaptureBuffer {
+    /// A mono buffer.
     pub fn new(sample_rate: f32, seconds: f32) -> Self {
+        Self::with_channels(sample_rate, seconds, 1)
+    }
+
+    /// A buffer of one or two channels.
+    pub fn with_channels(sample_rate: f32, seconds: f32, channels: usize) -> Self {
         let capacity = (sample_rate * seconds) as usize;
         Self {
-            data: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
+            data: (0..channels.clamp(1, 2))
+                .map(|_| (0..capacity).map(|_| AtomicU32::new(0)).collect())
+                .collect(),
             len: AtomicUsize::new(0),
             start_pos: AtomicI64::new(0),
             sample_rate,
         }
+    }
+
+    pub fn channels(&self) -> usize {
+        self.data.len()
     }
 
     /// Starts a new take, which replaces the previous one.
@@ -38,18 +52,26 @@ impl CaptureBuffer {
         self.start_pos.store(start_pos, Ordering::Relaxed);
     }
 
-    /// Appends a sample. Returns `false` when the buffer is full.
+    /// Appends a sample to every channel. Returns `false` when the buffer is full.
     #[inline]
     pub fn push(&self, sample: f32) -> bool {
+        self.push_stereo(sample, sample)
+    }
+
+    /// Appends a sample to each channel; a mono buffer only keeps the left one. Returns `false`
+    /// when the buffer is full.
+    #[inline]
+    pub fn push_stereo(&self, left: f32, right: f32) -> bool {
         let len = self.len.load(Ordering::Relaxed);
-        match self.data.get(len) {
-            Some(slot) => {
-                slot.store(sample.to_bits(), Ordering::Relaxed);
-                self.len.store(len + 1, Ordering::Release);
-                true
-            }
-            None => false,
+        if len >= self.capacity() {
+            return false;
         }
+        self.data[0][len].store(left.to_bits(), Ordering::Relaxed);
+        if let Some(channel) = self.data.get(1) {
+            channel[len].store(right.to_bits(), Ordering::Relaxed);
+        }
+        self.len.store(len + 1, Ordering::Release);
+        true
     }
 
     pub fn len(&self) -> usize {
@@ -58,7 +80,7 @@ impl CaptureBuffer {
 
     /// Number of samples the buffer can hold.
     pub fn capacity(&self) -> usize {
-        self.data.len()
+        self.data[0].len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -73,19 +95,29 @@ impl CaptureBuffer {
         self.len() as f32 / self.sample_rate
     }
 
-    /// Largest absolute value over a range of samples already written.
+    /// Largest absolute value, over all channels, in a range of samples already written.
     pub fn peak(&self, from: usize, to: usize) -> f32 {
         let to = to.min(self.len());
-        self.data[from.min(to)..to]
+        self.data
             .iter()
+            .flat_map(|channel| &channel[from.min(to)..to])
             .map(|slot| f32::from_bits(slot.load(Ordering::Relaxed)).abs())
             .fold(0.0, f32::max)
     }
 
-    pub fn snapshot(&self) -> Vec<f32> {
-        self.data[..self.len()]
+    /// What was captured so far, channel by channel. A value that is not a number, which a faulty
+    /// plugin upstream may send, becomes a zero: it would spoil the analysis and the playback.
+    pub fn snapshot(&self) -> Vec<Vec<f32>> {
+        let len = self.len();
+        self.data
             .iter()
-            .map(|slot| f32::from_bits(slot.load(Ordering::Relaxed)))
+            .map(|channel| {
+                channel[..len]
+                    .iter()
+                    .map(|slot| f32::from_bits(slot.load(Ordering::Relaxed)))
+                    .map(|sample| if sample.is_finite() { sample } else { 0.0 })
+                    .collect()
+            })
             .collect()
     }
 }
@@ -162,8 +194,9 @@ impl Edits {
 /// What the audio thread plays instead of the input, where notes were moved.
 #[derive(Default)]
 pub struct Playback {
-    /// The take with its notes transposed; empty if nothing moved.
-    pub wet: Vec<f32>,
+    /// The take with its notes transposed, channel by channel (one for a mono take, two for a
+    /// stereo one); empty if nothing moved.
+    pub wet: Vec<Vec<f32>>,
     /// Ranges of `wet` (sorted, disjoint) that differ from the take.
     pub ranges: Vec<(usize, usize)>,
     /// Length of the fade at the edges of each range.
@@ -181,21 +214,33 @@ impl Playback {
         if self.ranges.is_empty() || first + block <= 0 {
             return;
         }
+        let (Some(left), Some(right)) = (self.wet.first(), self.wet.last()) else {
+            return;
+        };
         let begin = first.max(0) as usize;
         let end = (first + block) as usize;
         let fade = self.fade.max(1) as f32;
+        // A stereo take played on a mono track is mixed down, as the host would do.
+        let mixdown = channels.len() == 1 && self.wet.len() > 1;
         let index = self.ranges.partition_point(|&(_, to)| to <= begin);
         for &(from, to) in &self.ranges[index..] {
             if from >= end {
                 break;
             }
-            let stop = to.min(end).min(self.wet.len());
-            // An empty range must not make the slice panic, on the audio thread.
-            let span = from.max(begin).min(stop)..stop;
-            for (t, &wet) in span.clone().zip(&self.wet[span]) {
+            let stop = to.min(end).min(left.len()).min(right.len());
+            // An empty range must not make the loop panic, on the audio thread.
+            for t in from.max(begin).min(stop)..stop {
                 let gain = ((t - from).min(to - t) as f32 / fade).min(1.0);
                 let slot = (t as i64 - first) as usize;
-                for channel in channels.iter_mut() {
+                for (number, channel) in channels.iter_mut().enumerate() {
+                    // Each channel gets its own; a mono take goes to all of them.
+                    let wet = if mixdown {
+                        (left[t] + right[t]) * 0.5
+                    } else if number == 0 {
+                        left[t]
+                    } else {
+                        right[t]
+                    };
                     channel[slot] += gain * (wet - channel[slot]);
                 }
             }
@@ -276,12 +321,10 @@ impl Shared {
     /// Analyses the current take and publishes the result. Call it off the audio thread.
     pub fn analyze_capture(&self) {
         let capture = self.capture.lock().clone();
-        // The analysis runs on the take as it will be saved (see `persist`).
-        let mut samples = capture.snapshot();
-        persist::quantize(&mut samples);
-        let result = (samples.len() as f32 > 0.1 * capture.sample_rate).then(|| {
-            Arc::new(crate::analysis::analyze(
-                &samples,
+        let channels = capture.snapshot();
+        let result = (channels[0].len() as f32 > 0.1 * capture.sample_rate).then(|| {
+            Arc::new(crate::analysis::analyze_channels(
+                channels,
                 capture.sample_rate,
                 capture.start_pos(),
             ))
@@ -307,7 +350,8 @@ impl Shared {
         SavedTake {
             sample_rate: analysis.sample_rate,
             start_pos: analysis.start_pos,
-            pcm: persist::encode(&analysis.samples),
+            pcm: String::new(),
+            channels: analysis.channels().into_iter().map(persist::encode).collect(),
             notes: analysis.notes.iter().map(|note| (note.start, note.end)).collect(),
             shifts,
             drift,
@@ -318,10 +362,12 @@ impl Shared {
 
     /// Restores a saved take: analysis, corrections and playback. Call it off the audio thread.
     pub fn restore(&self, saved: &SavedTake) {
-        let samples = persist::decode(&saved.pcm).unwrap_or_default();
-        let valid = !samples.is_empty() && saved.sample_rate.is_finite() && saved.sample_rate >= 8_000.0;
+        let channels = saved.audio().unwrap_or_default();
+        let valid = channels.first().is_some_and(|channel| !channel.is_empty())
+            && saved.sample_rate.is_finite()
+            && saved.sample_rate >= 8_000.0;
         let result = valid.then(|| {
-            let analysis = crate::analysis::analyze(&samples, saved.sample_rate, saved.start_pos);
+            let analysis = crate::analysis::analyze_channels(channels, saved.sample_rate, saved.start_pos);
             // The saved segmentation (which the user may have retouched) replaces the one the
             // analysis just rebuilt, if it is consistent with the take.
             let ordered = saved.notes.windows(2).all(|pair| pair[0].1 <= pair[1].0);
@@ -1107,6 +1153,164 @@ mod tests {
             }
         );
         assert!(shared.edits.lock().note(1 - longer).is_none());
+    }
+
+    /// A stereo take with a voice on the right, quieter on the left and a few samples late there,
+    /// as two spaced microphones would give it.
+    fn stereo_take(delay: usize) -> (Shared, Vec<f32>, Vec<f32>) {
+        let rate = 48_000.0;
+        let right = crate::analysis::synth_melody(rate, &[(57.0, 0.5, 0.1), (60.0, 0.5, 0.1)], 0.0);
+        let left: Vec<f32> = (0..right.len())
+            .map(|index| if index < delay { 0.0 } else { 0.4 * right[index - delay] })
+            .collect();
+        let shared = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::with_channels(rate, 2.0, 2));
+        buffer.restart(1_000);
+        for (&l, &r) in left.iter().zip(&right) {
+            assert!(buffer.push_stereo(l, r));
+        }
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        (shared, left, right)
+    }
+
+    /// Lag, in samples, at which `late` looks most like `early`.
+    fn lag_between(early: &[f32], late: &[f32]) -> usize {
+        (0..40)
+            .max_by(|&a, &b| {
+                let score = |lag: usize| -> f32 { early.iter().zip(&late[lag..]).map(|(x, y)| x * y).sum() };
+                score(a).total_cmp(&score(b))
+            })
+            .unwrap()
+    }
+
+    /// A corrected note of a stereo take stays where it was between the speakers: each channel is
+    /// transposed on its own, with its level and its delay.
+    #[test]
+    fn a_corrected_note_keeps_its_place_in_the_stereo_image() {
+        let delay = 12;
+        let (shared, left, right) = stereo_take(delay);
+        let analysis = shared.analysis.lock().clone().unwrap();
+        assert_eq!(analysis.channels(), vec![left.as_slice(), right.as_slice()]);
+        assert_eq!(analysis.notes.len(), 2);
+        shared.set_shift(1, 2.0);
+        shared.render();
+        let playback = shared.playback.lock();
+        assert_eq!(playback.wet.len(), 2);
+        let (from, to) = shift::note_span(&analysis, &analysis.notes[1]);
+        let (wet_left, wet_right) = (&playback.wet[0][from..to], &playback.wet[1][from..to]);
+
+        // Both channels moved up by two semitones.
+        for (wet, dry) in [(&playback.wet[0], &left), (&playback.wet[1], &right)] {
+            let before = crate::analysis::analyze(dry, analysis.sample_rate, 0);
+            let after = crate::analysis::analyze(wet, analysis.sample_rate, 0);
+            assert_eq!(after.notes.len(), 2);
+            let moved = after.notes[1].pitch - before.notes[1].pitch;
+            assert!((moved - 2.0).abs() < 0.1, "moved by {moved}");
+            assert!((after.notes[0].pitch - before.notes[0].pitch).abs() < 0.05);
+        }
+        // The level of each channel and the delay between them are those of the take.
+        let level = |samples: &[f32]| (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt();
+        let balance = level(wet_left) / level(wet_right);
+        assert!((balance - 0.4).abs() < 0.02, "left over right: {balance}");
+        assert_eq!(lag_between(&right[from..to - 40], &left[from..to]), delay);
+        // The grains of both channels are cut with the same windows, which can pull the delay
+        // measured on the result by a sample.
+        let heard = lag_between(&wet_right[..to - from - 40], wet_left);
+        assert!(heard.abs_diff(delay) <= 1, "delay of {heard} samples");
+
+        // Played on a stereo track, each channel gets its own signal; on a mono track, their mix.
+        let position = analysis.start_pos + from as i64 + 4_800;
+        let at = from + 4_800;
+        let (mut out_left, mut out_right, mut out_mono) = (vec![0.0f32; 64], vec![0.0f32; 64], vec![0.0f32; 64]);
+        playback.process(position, &mut [&mut out_left, &mut out_right]);
+        playback.process(position, &mut [&mut out_mono]);
+        assert_eq!(out_left, playback.wet[0][at..at + 64]);
+        assert_eq!(out_right, playback.wet[1][at..at + 64]);
+        for (index, &mono) in out_mono.iter().enumerate() {
+            assert_eq!(mono, (playback.wet[0][at + index] + playback.wet[1][at + index]) * 0.5);
+        }
+    }
+
+    /// A channel that carries nothing stays silent in a corrected note, instead of receiving half
+    /// of the other one.
+    #[test]
+    fn a_silent_channel_stays_silent() {
+        let rate = 48_000.0;
+        let voice = crate::analysis::synth_melody(rate, &[(57.0, 0.5, 0.1), (60.0, 0.5, 0.1)], 0.0);
+        let shared = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::with_channels(rate, 2.0, 2));
+        voice
+            .iter()
+            .for_each(|&sample| assert!(buffer.push_stereo(0.0, sample)));
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        shared.set_shift(0, -3.0);
+        shared.set_time(1, 0.05);
+        shared.render();
+        let playback = shared.playback.lock();
+        assert!(!playback.ranges.is_empty());
+        assert!(playback.wet[0].iter().all(|&sample| sample == 0.0));
+        assert!(playback.wet[1] != voice);
+    }
+
+    /// The same signal on both channels of a stereo track is a mono take: it is stored and rendered
+    /// once, and played on both channels.
+    #[test]
+    fn two_identical_channels_make_a_mono_take() {
+        let rate = 48_000.0;
+        let voice = crate::analysis::synth_melody(rate, &[(57.0, 0.5, 0.1), (60.0, 0.5, 0.1)], 0.0);
+        let shared = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::with_channels(rate, 2.0, 2));
+        voice.iter().for_each(|&sample| assert!(buffer.push(sample)));
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        let analysis = shared.analysis.lock().clone().unwrap();
+        assert!(analysis.stereo.is_none());
+        assert_eq!(*analysis.samples, voice);
+        assert_eq!(shared.save().channels.len(), 1);
+        shared.set_shift(1, 1.0);
+        shared.render();
+        let playback = shared.playback.lock();
+        assert_eq!(playback.wet.len(), 1);
+        let from = playback.ranges[0].0 + 4_800;
+        let (mut left, mut right) = (vec![0.0f32; 32], vec![0.0f32; 32]);
+        playback.process(from as i64, &mut [&mut left, &mut right]);
+        assert_eq!(left, playback.wet[0][from..from + 32]);
+        assert_eq!(right, left);
+    }
+
+    /// The take is kept as the host gave it: nothing is rounded to 16 bits, nothing is clipped at
+    /// full scale.
+    #[test]
+    fn the_take_is_kept_at_full_resolution() {
+        let rate = 48_000.0;
+        // A voice 12 dB above full scale, with a tail 130 dB below it.
+        let mut voice: Vec<f32> = crate::analysis::synth_melody(rate, &[(57.0, 0.5, 0.1)], 0.0)
+            .iter()
+            .map(|sample| sample * 16.0)
+            .collect();
+        voice.extend((0..4_800).map(|index| 1.0e-6 * (index as f32 * 0.05).sin()));
+        assert!(voice.iter().any(|sample| sample.abs() > 2.0));
+        let shared = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::new(rate, 2.0));
+        voice.iter().for_each(|&sample| assert!(buffer.push(sample)));
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        let analysis = shared.analysis.lock().clone().unwrap();
+        assert_eq!(*analysis.samples, voice);
+        assert_eq!(analysis.notes.len(), 1);
+
+        // A corrected note is as loud as it was, and what lies outside it is untouched.
+        shared.set_shift(0, 1.0);
+        shared.render();
+        let playback = shared.playback.lock();
+        let (from, to) = shift::note_span(&analysis, &analysis.notes[0]);
+        let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let (dry, wet) = (peak(&voice[from..to]), peak(&playback.wet[0][from..to]));
+        assert!(dry > 2.0 && (wet / dry - 1.0).abs() < 0.15, "peak {dry} became {wet}");
+        let tail = voice.len() - 2_400;
+        assert_eq!(playback.wet[0][tail..], voice[tail..]);
     }
 
     #[test]

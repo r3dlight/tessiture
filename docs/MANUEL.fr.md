@@ -339,8 +339,9 @@ retours sont bienvenus.
 - Une seule note à la fois, donc ni accords ni polyphonie.
 - La plage de détection va de 65 Hz à 1100 Hz environ (du do grave d'une basse au contre-ut d'une
   soprano).
-- Une note corrigée est jouée en mono sur tous les canaux. Le reste de la piste garde sa stéréo.
-- La prise est conservée en 16 bits, et c'est ce que vous entendez dans les notes corrigées.
+- La hauteur d'une prise stéréo est lue sur le mélange de ses deux canaux, et les deux canaux
+  reçoivent la même correction. Cela convient à une voix en stéréo, pas à deux sources différentes
+  à gauche et à droite.
 - La vue d'ensemble montre la forme d'onde de la prise d'origine, pas celle des notes décalées.
 - Le plugin est jeune, et la qualité de la correction a surtout été mesurée sur des sons de
   synthèse. Les retours sur de vraies voix sont les bienvenus.
