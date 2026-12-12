@@ -207,7 +207,9 @@ côté, son début se pose sur la ligne la plus proche, ou revient là où il a 
 près, et la ligne sur laquelle il est posé s'allume. Zoomez pour une grille plus fine, ou tenez Alt
 pour placer la note librement. **Tout caler** fait de même pour toutes les notes d'un coup, sur la
 grille affichée. Avec Alt + clic, chaque note ne fait que la moitié du chemin, ce qui resserre le
-rythme en gardant du naturel. La grille suppose un tempo et une mesure constants sur la durée de la
+rythme en gardant du naturel. Dans une phrase chantée d'un seul souffle, aucune note ne gagne ni ne
+perd plus d'un cinquième de sa durée, si bien qu'une courte note de passage suit ses voisines au
+lieu d'être écrasée ou étirée. La grille suppose un tempo et une mesure constants sur la durée de la
 prise.
 
 Une note déplacée laisse son contour à sa place d'origine. Pour entendre le résultat, relancez la
@@ -339,6 +341,17 @@ Les seuils sont des constantes en tête de `src/analysis.rs`.
 
 ```sh
 cargo test --lib
+```
+
+### Examiner un enregistrement hors ligne
+
+`examples/diagnose.rs` analyse un fichier WAV, le cale sur une grille au tempo donné et affiche,
+note par note, la hauteur détectée, le décalage et l'étirement subi. Avec un troisième argument, il
+écrit aussi le résultat dans un fichier WAV. C'est le moyen le plus rapide de voir ce que fait le
+moteur sur un enregistrement qui sonne mal.
+
+```sh
+cargo run --release --example diagnose -- voix.wav 110 sortie.wav
 ```
 
 ### Validation

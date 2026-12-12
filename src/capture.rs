@@ -594,29 +594,12 @@ impl Shared {
         }
     }
 
-    /// Puts the start of each note on the nearest grid line. `grid` is expressed in take time,
-    /// `step` is the grid step in quarter notes and `strength` the share of the way travelled (1 =
-    /// on the line, 0.5 = halfway). A note too far from any line keeps its offset.
+    /// Puts the start of every note on the nearest line of the grid, `strength` of the way (1 for
+    /// all the way). See [`quantize_offsets`].
     pub fn quantize_all(&self, analysis: &Analysis, grid: Tempo, step: f64, strength: f32) {
-        // Smallest non-zero offset. The boundary between two tied notes follows the second one only
-        // if that one is shifted: a tied note already in place gets this inaudible offset so that
-        // the note before it does not drag it along.
-        const PINNED: f32 = 0.0002;
         let mut edits = self.edits.lock();
-        let mut previous_end = f32::NEG_INFINITY;
-        for (time, note) in edits.time.iter_mut().zip(&analysis.notes) {
-            let start = analysis.frame_time(note.start);
-            let tied = start - previous_end < shift::TIED_SECONDS;
-            previous_end = analysis.frame_time(note.end);
-            let mut offset = (grid.nearest(start as f64, step) as f32 - start) * strength;
-            if offset.abs() > MAX_TIME_SHIFT {
-                continue;
-            }
-            if offset.abs() < PINNED {
-                offset = if tied { PINNED } else { 0.0 };
-            }
-            *time = offset;
-        }
+        let offsets = quantize_offsets(analysis, &edits.time, grid, step, strength);
+        edits.time = offsets;
     }
 
     /// Recomputes what the audio thread plays from the current edits. Call it off the audio thread.
@@ -705,6 +688,44 @@ impl Shared {
             self.reset_edits(0);
         }
     }
+}
+
+/// Share of its length a note may gain or lose when the notes of a phrase are put on the grid.
+const QUANTIZE_STRETCH: f32 = 0.2;
+
+/// Time offsets that put the start of every note on the nearest line of the grid, `strength` of
+/// the way. `current` holds the offsets the notes have now; a note further than the largest shift
+/// from any line keeps its own.
+///
+/// Notes sung in one breath share their boundaries, so moving one start changes the length of the
+/// note before it. A short passing note sent to a line of its own would be crushed or drawn out,
+/// which sounds robotic: inside a phrase, a start therefore follows the previous one closely enough
+/// for the note between them to keep its length within [`QUANTIZE_STRETCH`].
+pub fn quantize_offsets(analysis: &Analysis, current: &[f32], grid: Tempo, step: f64, strength: f32) -> Vec<f32> {
+    // Smallest non-zero offset. The boundary between two tied notes follows the second one only if
+    // that one is shifted: a tied note already in place gets this inaudible offset so that the note
+    // before it does not drag it along.
+    const PINNED: f32 = 0.0002;
+    let mut offsets = current.to_vec();
+    let mut previous: Option<(f32, f32, f32)> = None;
+    for (time, note) in offsets.iter_mut().zip(&analysis.notes) {
+        let start = analysis.frame_time(note.start);
+        let end = analysis.frame_time(note.end);
+        let before = previous.filter(|&(_, previous_end, _)| start - previous_end < shift::TIED_SECONDS);
+        let mut offset = (grid.nearest(start as f64, step) as f32 - start) * strength;
+        if offset.abs() <= MAX_TIME_SHIFT {
+            if let Some((previous_start, _, previous_offset)) = before {
+                let slack = QUANTIZE_STRETCH * (start - previous_start);
+                offset = offset.clamp(previous_offset - slack, previous_offset + slack);
+            }
+            if offset.abs() < PINNED {
+                offset = if before.is_some() { PINNED } else { 0.0 };
+            }
+            *time = offset;
+        }
+        previous = Some((start, end, *time));
+    }
+    offsets
 }
 
 #[cfg(test)]
@@ -924,6 +945,41 @@ mod tests {
         for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate().skip(1) {
             let start = analysis.frame_time(analysis.notes[index].start);
             assert!((heard - (start + line) / 2.0).abs() < 0.001, "note {index}: {heard}");
+        }
+    }
+
+    #[test]
+    fn quantizing_a_phrase_does_not_crush_its_short_notes() {
+        // A passing note of 80 ms between two long ones, all sung in one breath.
+        let samples =
+            crate::analysis::synth_melody(48_000.0, &[(57.0, 0.33, 0.0), (59.0, 0.08, 0.0), (60.0, 0.5, 0.3)], 0.0);
+        let analysis = crate::analysis::analyze(&samples, 48_000.0, 0);
+        assert_eq!(analysis.notes.len(), 3, "{:?}", analysis.notes);
+        let grid = Tempo {
+            bpm: 100.0,
+            anchor: 0.0,
+            bar: 4.0,
+        };
+        let offsets = quantize_offsets(&analysis, &[0.0; 3], grid, 0.25, 1.0);
+        // Left to themselves, the last two starts would go to lines 150 ms apart.
+        let starts: Vec<f32> = analysis
+            .notes
+            .iter()
+            .map(|note| analysis.frame_time(note.start))
+            .collect();
+        let alone: Vec<f32> = starts
+            .iter()
+            .map(|&start| grid.nearest(start as f64, 0.25) as f32 - start)
+            .collect();
+        assert!((alone[2] - alone[1]).abs() > 0.03, "{alone:?}");
+        for index in 1..3 {
+            let length = starts[index] - starts[index - 1];
+            let change = (offsets[index] - offsets[index - 1]).abs() / length;
+            assert!(
+                change <= QUANTIZE_STRETCH + 0.001,
+                "note {}: length changed by {change}",
+                index - 1
+            );
         }
     }
 

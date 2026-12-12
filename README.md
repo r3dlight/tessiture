@@ -197,8 +197,10 @@ subdivisions, down to the sixteenth note when you zoom in. While you drag a note
 lands on the nearest line, or back where it was sung if that is closer, and the line it sits on
 lights up. Zoom in for a finer grid, or hold Alt to place the note freely. **Quantize** does this
 for every note at once, on the grid currently displayed. With Alt + click, each note only goes
-halfway, which tightens the timing without making it mechanical. The grid assumes a constant tempo
-and time signature over the take.
+halfway, which tightens the timing without making it mechanical. Inside a phrase sung in one breath,
+no note gains or loses more than a fifth of its length, so a short passing note follows its
+neighbours instead of being crushed or drawn out. The grid assumes a constant tempo and time
+signature over the take.
 
 A moved note leaves its outline at its original place. To hear the result, play the same passage
 again. Tessiture replaces the input with the corrected version where notes were moved, so the track
@@ -326,6 +328,17 @@ The thresholds are constants at the top of `src/analysis.rs`.
 
 ```sh
 cargo test --lib
+```
+
+### Checking a recording offline
+
+`examples/diagnose.rs` analyses a WAV file, quantizes it on a grid at the given tempo and prints,
+note by note, the detected pitch, the time shift and how much the note is stretched. With a third
+argument it also writes the result as a WAV file. It is the quickest way to see what the engine does
+with a recording that sounds wrong.
+
+```sh
+cargo run --release --example diagnose -- voice.wav 110 out.wav
 ```
 
 ### Validation

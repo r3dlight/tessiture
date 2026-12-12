@@ -169,6 +169,11 @@ Choisissez d'abord le zoom, puisque c'est lui qui fixe la finesse de la grille.
 - **Alt + clic** ne déplace chaque note qu'à mi-chemin de sa ligne. Le rythme se resserre mais reste
   humain, ce qui est souvent le meilleur choix sur une voix.
 - Une note à plus d'une demi-seconde de toute ligne reste où elle est.
+- Dans une phrase chantée d'un seul souffle, une note ne gagne ni ne perd jamais plus d'un cinquième
+  de sa durée. Une courte note de passage suit donc ses voisines au lieu de sauter sur sa propre
+  ligne, ce qui l'écraserait ou l'étirerait avec un son robotique. Certaines notes d'une phrase
+  peuvent alors se poser près de leur ligne, pas exactement dessus. Glissez-les à la main si vous
+  les voulez plus près.
 - **Annuler** revient sur toute l'opération, et chaque note peut encore être déplacée à la main
   ensuite.
 

@@ -1,0 +1,166 @@
+//! Offline check of a recording: analyses a WAV file, shifts every note onto a tempo grid and
+//! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav]
+use std::{env, fs};
+use tessiture::analysis::analyze;
+use tessiture::capture::quantize_offsets;
+use tessiture::grid::Tempo;
+use tessiture::shift::{self, NoteEdit};
+
+fn read_wav(path: &str) -> (Vec<f32>, f32) {
+    let bytes = fs::read(path).expect("cannot read the file");
+    let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
+    let u32_at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+    let (mut format, mut channels, mut rate, mut bits) = (1, 1, 48_000, 16);
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let (id, size) = (&bytes[at..at + 4], u32_at(at + 4));
+        let body = at + 8;
+        if id == b"fmt " {
+            format = u16_at(body);
+            channels = u16_at(body + 2);
+            rate = u32_at(body + 4);
+            bits = u16_at(body + 14);
+            if format == 0xFFFE {
+                format = u16_at(body + 24);
+            }
+        } else if id == b"data" {
+            let end = (body + size).min(bytes.len());
+            let width = bits / 8;
+            let mut samples = Vec::new();
+            for frame in bytes[body..end].chunks_exact(width * channels) {
+                let mut sum = 0.0f32;
+                for sample in frame.chunks_exact(width) {
+                    sum += match (format, bits) {
+                        (1, 16) => i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32768.0,
+                        (1, 24) => (i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8) as f32 / 8_388_608.0,
+                        (1, 32) => i32::from_le_bytes(sample.try_into().unwrap()) as f32 / 2_147_483_648.0,
+                        (3, 32) => f32::from_le_bytes(sample.try_into().unwrap()),
+                        other => panic!("unsupported format {other:?}"),
+                    };
+                }
+                samples.push(sum / channels as f32);
+            }
+            println!(
+                "{path}: format {format}, {channels} ch, {rate} Hz, {bits} bits, {:.1} s",
+                samples.len() as f32 / rate as f32
+            );
+            return (samples, rate as f32);
+        }
+        at = body + size + (size & 1);
+    }
+    panic!("no data chunk");
+}
+
+fn write_wav(path: &str, samples: &[f32], rate: f32) {
+    let mut out = Vec::new();
+    let data = samples.len() as u32 * 2;
+    out.extend(b"RIFF");
+    out.extend((36 + data).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend((rate as u32).to_le_bytes());
+    out.extend((rate as u32 * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(data.to_le_bytes());
+    for &sample in samples {
+        out.extend(((sample.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    fs::write(path, out).expect("cannot write the file");
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let (samples, rate) = read_wav(&args[1]);
+    let bpm: f64 = args[2].parse().unwrap();
+    let analysis = analyze(&samples, rate, 0);
+    let hz = |midi: f32| 440.0 * 2.0f32.powf((midi - 69.0) / 12.0);
+
+    let voiced = analysis.pitch.iter().filter(|p| !p.is_nan()).count();
+    println!(
+        "{} notes, {} frames, {} voiced",
+        analysis.notes.len(),
+        analysis.pitch.len(),
+        voiced
+    );
+    let mut holes = 0;
+    let mut jumps = 0;
+    let mut frames = 0;
+    for note in &analysis.notes {
+        let curve = &analysis.pitch[note.start..note.end];
+        frames += curve.len();
+        holes += curve.iter().filter(|p| p.is_nan()).count();
+        jumps += curve.windows(2).filter(|w| (w[1] - w[0]).abs() > 5.0).count();
+    }
+    println!("inside notes: {frames} frames, {holes} unvoiced, {jumps} jumps of more than 5 semitones");
+    let mut pitches: Vec<f32> = analysis.notes.iter().map(|n| n.pitch).collect();
+    pitches.sort_by(f32::total_cmp);
+    if !pitches.is_empty() {
+        println!(
+            "note pitches: {:.0} Hz .. {:.0} Hz, median {:.0} Hz",
+            hz(pitches[0]),
+            hz(pitches[pitches.len() - 1]),
+            hz(pitches[pitches.len() / 2])
+        );
+    }
+    // Voiced frames that belong to no note, and unvoiced runs shorter than 30 ms between voiced frames.
+    let mut in_note = vec![false; analysis.pitch.len()];
+    for note in &analysis.notes {
+        in_note[note.start..note.end].fill(true);
+    }
+    let stray = (0..analysis.pitch.len())
+        .filter(|&i| !in_note[i] && !analysis.pitch[i].is_nan())
+        .count();
+    println!("voiced frames outside notes: {stray}");
+
+    let grid = Tempo {
+        bpm,
+        anchor: 0.0,
+        bar: 4.0,
+    };
+    let step = 0.25;
+    let offsets = quantize_offsets(&analysis, &vec![0.0; analysis.notes.len()], grid, step, 1.0);
+    let edits: Vec<NoteEdit> = offsets
+        .iter()
+        .map(|&time| NoteEdit { time, ..NoteEdit::NONE })
+        .collect();
+    let plan = shift::plan(&analysis, &edits);
+    println!("{} groups", plan.groups.len());
+    for (index, note) in analysis.notes.iter().enumerate() {
+        let (from, to) = shift::note_span(&analysis, note);
+        let length = (to - from) as f64;
+        let heard = plan.map.forward(to as f64) - plan.map.forward(from as f64);
+        let gap = analysis
+            .notes
+            .get(index + 1)
+            .map(|next| analysis.frame_time(next.start) - analysis.frame_time(note.end));
+        let inside = &analysis.pitch[note.start..note.end];
+        println!(
+            "note {index:3}: {:6.2} s, {:4.0} ms, {:5.1} Hz, move {:+4.0} ms, stretch {:.2}, unvoiced {:2}, gap after {:?} ms",
+            analysis.frame_time(note.start),
+            length / rate as f64 * 1000.0,
+            hz(note.pitch),
+            edits[index].time * 1000.0,
+            heard / length,
+            inside.iter().filter(|p| p.is_nan()).count(),
+            gap.map(|g| (g * 1000.0).round()),
+        );
+    }
+    if let Some(path) = args.get(3) {
+        let segments: Vec<shift::Segment> = plan
+            .groups
+            .iter()
+            .map(|g| shift::render_group(&analysis, g, &edits, &plan.map))
+            .collect();
+        let (wet, ranges) = shift::mix(&analysis, &segments.iter().collect::<Vec<_>>());
+        let mut out = samples.clone();
+        for (from, to) in ranges {
+            out[from..to].copy_from_slice(&wet[from..to]);
+        }
+        write_wav(path, &out, rate);
+        println!("written {path}");
+    }
+}

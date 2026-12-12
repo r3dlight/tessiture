@@ -163,6 +163,10 @@ Choose the zoom first, since it sets how fine the grid is.
 - **Alt + click** moves each note only halfway to its line. The timing gets tighter but stays human,
   which is often the better choice on a voice.
 - A note more than half a second away from any line is left where it is.
+- Inside a phrase sung in one breath, a note never gains or loses more than a fifth of its length. A
+  short passing note therefore follows its neighbours instead of jumping to a line of its own, which
+  would crush it or draw it out and sound robotic. Some notes of a phrase may then land near their
+  line, not exactly on it. Drag them by hand if you want them closer.
 - **Undo** reverts the whole operation, and each note can still be moved by hand afterwards.
 
 ## Splitting and merging notes
