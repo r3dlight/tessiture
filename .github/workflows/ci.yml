@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Commit of clap-validator the plugin is checked with.
+  CLAP_VALIDATOR_REV: 1ca4c22f3214089d8c422a8df096d977adfe7ce7
+
+jobs:
+  build:
+    name: Check, test and bundle (Linux x86-64)
+    # The oldest supported runner, so that the binaries load on older distributions too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev \
+            libxcb-dri2-0-dev libxkbcommon-dev libgl-dev libasound2-dev libjack-jackd2-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/clap-validator
+            target
+          key: linux-${{ env.CLAP_VALIDATOR_REV }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-${{ env.CLAP_VALIDATOR_REV }}-
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --lib --locked
+
+      - name: Bundle the plugins
+        run: cargo xtask bundle tessiture --release --locked
+
+      - name: Validate the CLAP plugin
+        # state-invalid-random is left out: nih-plug allocates whatever length a damaged state
+        # announces, which aborts the process. The fault is in the framework, not in Tessiture.
+        run: |
+          if ! command -v clap-validator >/dev/null; then
+            cargo install --locked --git https://github.com/free-audio/clap-validator.git \
+              --rev "$CLAP_VALIDATOR_REV" clap-validator
+          fi
+          clap-validator validate target/bundled/Tessiture.clap --only-failed \
+            --exclude state-invalid-random
+
+      - name: Package
+        id: package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          name="Tessiture-$version-linux-x86_64"
+          mkdir -p "dist/$name/manual"
+          cp -r target/bundled/Tessiture.clap target/bundled/Tessiture.vst3 "dist/$name/"
+          cp LICENSE README.md README.fr.md "dist/$name/"
+          cp docs/html/*.html "dist/$name/manual/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: test "$GITHUB_REF_NAME" = "v$VERSION"
+
+  release:
+    name: Draft a release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "Tessiture $GITHUB_REF_NAME"

@@ -30,8 +30,8 @@ Ce qui a été vérifié à ce stade :
   dans le temps, aimantation sur la grille de tempo, réouverture d'un projet sauvegardé.
 - Le bounce d'une piste corrigée dans Bitwig Studio a été confirmé lui aussi, et Bitwig propose bien
   de sauvegarder le projet après une correction.
-- « Tout caler » a été confirmé lui aussi sur une vraie voix, après la correction de consonnes
-  qui bourdonnaient quand elles étaient étirées.
+- « Tout caler » a été confirmé lui aussi sur une vraie voix, après la correction de consonnes qui
+  bourdonnaient quand elles étaient étirées.
 
 ### Ce que Tessiture ne fera pas
 
@@ -113,7 +113,7 @@ Il n'y a pas encore de binaires publiés, il faut donc compiler.
 ### Prérequis
 
 - Linux x86-64 avec X11 ou XWayland, et OpenGL.
-- [Rust](https://rustup.rs) et Cargo. Le projet a été compilé avec Rust 1.102 (nightly).
+- [Rust](https://rustup.rs) et Cargo. La version stable suffit (vérifié avec Rust 1.100).
 - Les paquets de développement suivants (noms Debian, Ubuntu, Pop!_OS) :
 
 ```sh
@@ -338,6 +338,27 @@ Les seuils sont des constantes en tête de `src/analysis.rs`.
 cargo test --lib
 ```
 
+### Validation
+
+La version CLAP passe [clap-validator](https://github.com/free-audio/clap-validator) à l'exception
+d'un test, `state-invalid-random`, qui donne au plugin un mégaoctet d'octets aléatoires en guise
+d'état. nih-plug lit la longueur annoncée au début de l'état et tente d'allouer autant de mémoire,
+ce qui interrompt le processus. Le défaut est dans la bibliothèque et n'apparaît qu'avec un fichier
+de projet endommagé.
+
+```sh
+clap-validator validate target/bundled/Tessiture.clap --only-failed --exclude state-invalid-random
+```
+
+### Intégration continue
+
+`.github/workflows/ci.yml` s'exécute à chaque push et à chaque pull request, sous Linux x86-64. Il
+vérifie la mise en forme et les avertissements, lance les tests, crée les plugins, valide la version
+CLAP et met à disposition une archive contenant les deux plugins, la licence, les README et les
+manuels HTML. Pousser une étiquette comme `v0.1.0`, qui doit correspondre à la version de
+`Cargo.toml`, crée en plus un brouillon de publication avec cette archive, à relire et à publier à
+la main.
+
 ### Mettre au point l'interface sans hôte
 
 Le binaire autonome accepte une variable d'environnement pour démarrer dans un état donné :
@@ -375,11 +396,12 @@ Avant une première publication :
   plus changer, sinon les projets existants ne retrouvent plus le plugin.
 - Publier le dépôt, puis faire pointer le lien « README » des manuels vers la page du projet et
   régénérer les pages HTML.
-- Valider le plugin avec [clap-validator](https://github.com/free-audio/clap-validator) et dans
-  plusieurs hôtes. Essayer la version VST3, que personne n'a encore chargée.
+- Essayer le plugin dans plusieurs hôtes, ainsi que la version VST3, que personne n'a encore
+  chargée.
 - Régler les seuils de détection et écouter les corrections sur de vraies prises de voix. La qualité
   n'a été mesurée jusqu'ici que sur des signaux de synthèse.
-- Publier des binaires, pour éviter aux utilisateurs de compiler.
+- Publier des binaires, pour éviter aux utilisateurs de compiler. La CI construit déjà l'archive,
+  voir [Intégration continue](#intégration-continue).
 
 Idées pour la suite :
 

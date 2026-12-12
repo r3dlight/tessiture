@@ -29,8 +29,8 @@ What has been verified so far:
   tempo grid, reopening a saved project.
 - Bouncing a corrected track in Bitwig Studio has been confirmed too, and Bitwig does offer to save
   the project after a correction.
-- "Quantize" has been confirmed on a real voice as well, after a fix for consonants that buzzed
-  when they were stretched.
+- "Quantize" has been confirmed on a real voice as well, after a fix for consonants that buzzed when
+  they were stretched.
 
 ### What Tessiture will not do
 
@@ -109,7 +109,7 @@ There are no published binaries yet, so you have to build from source.
 ### Requirements
 
 - Linux x86-64 with X11 or XWayland, and OpenGL.
-- [Rust](https://rustup.rs) and Cargo. The project has been built with Rust 1.102 (nightly).
+- [Rust](https://rustup.rs) and Cargo. The stable toolchain is enough (checked with Rust 1.100).
 - The following development packages (Debian, Ubuntu, Pop!_OS names):
 
 ```sh
@@ -325,6 +325,26 @@ The thresholds are constants at the top of `src/analysis.rs`.
 cargo test --lib
 ```
 
+### Validation
+
+The CLAP build passes [clap-validator](https://github.com/free-audio/clap-validator) except for one
+test, `state-invalid-random`, which feeds the plugin a megabyte of random bytes as its state.
+nih-plug reads the length announced at the start of the state and tries to allocate that much
+memory, so the process aborts. The fault is in the framework and only shows with a damaged project
+file.
+
+```sh
+clap-validator validate target/bundled/Tessiture.clap --only-failed --exclude state-invalid-random
+```
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request, on Linux x86-64. It checks the
+formatting and the lints, runs the tests, bundles the plugins, validates the CLAP build and uploads
+an archive with both plugins, the licence, the READMEs and the HTML manuals. Pushing a tag such as
+`v0.1.0`, which must match the version in `Cargo.toml`, also creates a draft release with that
+archive, to be reviewed and published by hand.
+
 ### Working on the interface without a host
 
 The standalone binary reads an environment variable to start in a given state:
@@ -362,11 +382,11 @@ Before a first release:
   more, or existing projects will no longer find the plugin.
 - Publish the repository, then point the "README" link of the manuals to the project page and
   rebuild the HTML pages.
-- Validate the plugin with [clap-validator](https://github.com/free-audio/clap-validator) and in
-  several hosts. Try the VST3 build, which nobody has loaded yet.
+- Try the plugin in several hosts, and try the VST3 build, which nobody has loaded yet.
 - Tune the detection thresholds and listen to the corrections on real vocal takes. So far the
   quality has only been measured on synthetic signals.
-- Publish binaries, so that users do not have to compile.
+- Publish binaries, so that users do not have to compile. The CI already builds the archive, see
+  [Continuous integration](#continuous-integration).
 
 Ideas for later:
 
