@@ -35,9 +35,9 @@ What has been verified so far:
 - By hand in Bitwig Studio on Linux (CLAP), on a real voice: capture, moving notes, snapping to
   a scale, drift and vibrato, "Correct all", splitting and merging, time shifting, snapping to
   the tempo grid, reopening a saved project.
-- Bouncing a corrected track in Bitwig Studio has been confirmed too.
-- Not yet confirmed in a host: "Quantize" and the signal that tells the host the project
-  changed. See [the to-do list](#to-do).
+- Bouncing a corrected track in Bitwig Studio has been confirmed too, and Bitwig does offer to
+  save the project after a correction.
+- Not yet confirmed in a host: "Quantize". See [the to-do list](#to-do).
 
 ### What Tessiture will not do
 
@@ -251,7 +251,7 @@ it; the choice is saved with the plugin state, and therefore with the host proje
 ## Current limitations
 
 - To tell the host that a correction changed the project, the plugin moves a hidden parameter.
-  Whether a host then offers to save depends on the host: when in doubt, save the project
+  Bitwig Studio then offers to save; other hosts may not: when in doubt, save the project
   yourself.
 - The take is kept as 16-bit: that is what you hear in corrected notes (the rest of the track is
   untouched).
@@ -291,7 +291,7 @@ it; the choice is saved with the plugin state, and therefore with the host proje
 
 The code is formatted with `cargo fmt` and kept free of `cargo clippy --all-targets` warnings.
 
-Code comments are written in French.
+Code comments, test messages and commit messages are written in English.
 
 ### How it works
 
@@ -366,7 +366,6 @@ The documentation lives in two files that must be kept in sync: `README.md` (Eng
 To check in a host (Bitwig Studio first):
 
 - "Quantize" puts every note on the grid without damaging the sound of a phrase.
-- After a correction, the host sees the project as modified and offers to save it.
 
 Before a first release:
 

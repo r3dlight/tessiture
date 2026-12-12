@@ -36,9 +36,9 @@ Ce qui a été vérifié à ce stade :
 - À la main dans Bitwig Studio sous Linux (CLAP), sur une vraie voix : capture, déplacement des
   notes, calage sur une gamme, dérive et vibrato, « Tout corriger », découpe et fusion, décalage
   dans le temps, aimantation sur la grille de tempo, réouverture d'un projet sauvegardé.
-- Le bounce d'une piste corrigée dans Bitwig Studio a été confirmé lui aussi.
-- Pas encore confirmé dans un hôte : « Tout caler » et le signal qui prévient l'hôte que le
-  projet a changé. Voir [la liste de ce qui reste à faire](#à-faire).
+- Le bounce d'une piste corrigée dans Bitwig Studio a été confirmé lui aussi, et Bitwig propose
+  bien de sauvegarder le projet après une correction.
+- Pas encore confirmé dans un hôte : « Tout caler ». Voir [la liste de ce qui reste à faire](#à-faire).
 
 ### Ce que Tessiture ne fera pas
 
@@ -260,8 +260,8 @@ le choix est enregistré avec l'état du plugin, donc avec le projet de l'hôte.
 ## Limites actuelles
 
 - Pour prévenir l'hôte qu'une correction a modifié le projet, le plugin fait avancer un paramètre
-  caché. Que l'hôte propose alors de sauvegarder dépend de lui : dans le doute, sauvegardez le
-  projet vous-même.
+  caché. Bitwig Studio propose alors de sauvegarder ; d'autres hôtes peuvent ne pas le faire : dans le
+  doute, sauvegardez le projet vous-même.
 - La prise est gardée en 16 bits : c'est ce que vous entendez dans les notes corrigées (le reste
   de la piste n'est pas touché).
 - Une note corrigée est jouée en mono sur tous les canaux (la capture est mono) ; le reste de la
@@ -298,7 +298,8 @@ le choix est enregistré avec l'état du plugin, donc avec le projet de l'hôte.
 | `docs/` | Manuels d'utilisation (`MANUAL.md`, `MANUEL.fr.md`), leur conversion en HTML (`build-html.sh`, `manual.css`, `links.lua`, résultat dans `html/`), logo (`logo.svg`, `icon.svg` carré) et captures d'écran. |
 
 Le code est mis en forme avec `cargo fmt` et ne produit aucun avertissement avec
-`cargo clippy --all-targets`.
+`cargo clippy --all-targets`. Les commentaires du code, les messages des tests et les messages
+de commit sont en anglais.
 
 ### Comment ça marche
 
@@ -374,7 +375,6 @@ La documentation existe en deux fichiers à tenir synchronisés : `README.md` (a
 À vérifier dans un hôte (Bitwig Studio d'abord) :
 
 - « Tout caler » pose toutes les notes sur la grille sans abîmer le son d'une phrase.
-- Après une correction, l'hôte voit le projet comme modifié et propose de le sauvegarder.
 
 Avant une première publication :
 

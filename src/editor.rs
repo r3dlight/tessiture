@@ -1,4 +1,4 @@
-//! Interface : barre d'outils, piano-roll de la prise analysée, vue d'ensemble et barre d'aide.
+//! Interface: toolbar, piano roll of the analysed take, overview and help bar.
 
 use crate::analysis::{Analysis, Note};
 use crate::capture::{CaptureBuffer, Shared};
@@ -28,13 +28,13 @@ const PANEL: Color32 = Color32::from_rgb(30, 32, 38);
 const BACKGROUND: Color32 = Color32::from_rgb(22, 24, 29);
 const ROW_WHITE: Color32 = Color32::from_rgb(39, 42, 50);
 const ROW_BLACK: Color32 = Color32::from_rgb(32, 34, 41);
-/// Demi-tons hors de la gamme choisie.
+/// Semitones outside the chosen scale.
 const ROW_OUTSIDE: Color32 = Color32::from_rgb(25, 27, 32);
 const GRID: Color32 = Color32::from_rgb(50, 54, 64);
 const GRID_STRONG: Color32 = Color32::from_rgb(74, 80, 94);
 const GRID_BEAT: Color32 = Color32::from_rgb(60, 65, 77);
 const GRID_FAINT: Color32 = Color32::from_rgb(42, 45, 54);
-/// Écart minimal, en pixels, entre deux lignes de la grille de tempo.
+/// Minimum gap, in pixels, between two lines of the tempo grid.
 const GRID_SPACING: f64 = 14.0;
 const KEY_WHITE: Color32 = Color32::from_rgb(168, 173, 185);
 const KEY_HOVER: Color32 = Color32::from_rgb(120, 205, 255);
@@ -48,7 +48,7 @@ const CURVE: Color32 = Color32::from_rgb(255, 250, 236);
 const PLAYHEAD: Color32 = Color32::from_rgb(120, 205, 255);
 const RECORD: Color32 = Color32::from_rgb(226, 62, 62);
 const ACCENT: Color32 = Color32::from_rgb(120, 205, 255);
-/// Couleur d'une note selon sa justesse : juste, approximative, fausse.
+/// Colour of a note according to its tuning: in tune, slightly off, out of tune.
 const IN_TUNE: Color32 = Color32::from_rgb(84, 196, 152);
 const NEARLY: Color32 = Color32::from_rgb(238, 178, 66);
 const OUT_OF_TUNE: Color32 = Color32::from_rgb(236, 98, 86);
@@ -64,7 +64,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()))
 }
 
-/// Écart en cents entre une hauteur et le demi-ton le plus proche.
+/// Distance in cents between a pitch and the nearest semitone.
 fn cents_off(pitch: f32) -> f32 {
     (pitch - pitch.round()) * 100.0
 }
@@ -78,13 +78,13 @@ fn tuning_color(pitch: f32) -> Color32 {
     }
 }
 
-/// Portion de la prise visible à l'écran.
+/// Part of the take visible on screen.
 #[derive(Clone, Copy)]
 struct View {
-    /// Temps (s) au bord gauche et durée visible.
+    /// Time (s) at the left edge and visible duration.
     t0: f32,
     t_span: f32,
-    /// Hauteur (note MIDI) au bord bas et nombre de demi-tons visibles.
+    /// Pitch (MIDI note) at the bottom edge and number of visible semitones.
     p0: f32,
     p_span: f32,
 }
@@ -147,14 +147,14 @@ impl View {
     }
 }
 
-/// Étendue des notes détectées, ou à défaut de la courbe de hauteur.
+/// Range of the detected notes or, failing that, of the pitch curve.
 fn note_range(analysis: &Analysis) -> Option<(f32, f32)> {
     let mut pitches = analysis.notes.iter().map(|note| note.pitch);
     let first = pitches.next()?;
     Some(pitches.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)))).or_else(|| analysis.pitch_range())
 }
 
-/// Enveloppe de la prise en cours, calculée au fil de l'eau pour l'afficher pendant la capture.
+/// Envelope of the take being recorded, computed on the fly to draw it during the capture.
 #[derive(Default)]
 struct LiveEnvelope {
     peaks: Vec<f32>,
@@ -178,41 +178,41 @@ impl LiveEnvelope {
 struct State {
     shared: Arc<Shared>,
     view: View,
-    /// L'analyse pour laquelle la vue a été cadrée, pour recadrer à chaque nouvelle prise.
+    /// The analysis the view was framed for, to reframe on every new take.
     framed: Option<Arc<Analysis>>,
     live: LiveEnvelope,
-    /// Réglage de langue enregistré avec l'état du plugin, et les textes correspondants.
+    /// Language setting saved with the plugin state, and the matching texts.
     language: Arc<RwLock<String>>,
     text: &'static Strings,
     executor: AsyncExecutor<Tessiture>,
-    /// Gamme sur laquelle les notes sont calées, enregistrée avec l'état du plugin.
+    /// Scale the notes snap to, saved with the plugin state.
     scale: Arc<RwLock<Scale>>,
-    /// Note en cours de déplacement à la souris.
+    /// Note being dragged with the mouse.
     drag: Option<NoteDrag>,
-    /// Note sur laquelle agissent les réglages de dérive et de vibrato ; toutes si aucune.
+    /// Note the drift and vibrato settings act on; all of them if none.
     selected: Option<usize>,
-    /// Un réglage de dérive ou de vibrato est en cours et attend son rendu.
+    /// A drift or vibrato adjustment is in progress and waits to be rendered.
     shaping: bool,
-    /// Note et trame visées par le dernier clic droit, pour le menu.
+    /// Note and frame targeted by the last right-click, for the menu.
     menu: Option<(usize, usize)>,
-    /// Compteur dont le seul rôle est de signaler à l'hôte que le projet a changé.
+    /// Counter whose only role is to tell the host that the project changed.
     revision: Arc<TessitureParams>,
-    /// Quelque chose a changé depuis le dernier signal à l'hôte.
+    /// Something changed since the last signal to the host.
     changed: std::sync::atomic::AtomicBool,
-    /// Une capture a été vue en cours : la prochaine analyse est une nouvelle prise.
+    /// A capture was seen running: the next analysis is a new take.
     captured: bool,
 }
 
 struct NoteDrag {
     note: usize,
-    /// Transposition de la note et hauteur sous le pointeur au début du geste.
+    /// Transposition of the note and pitch under the pointer when the gesture started.
     origin: f32,
     grabbed_at: f32,
-    /// Décalage dans le temps de la note et position du pointeur au début du geste.
+    /// Time offset of the note and pointer position when the gesture started.
     origin_time: f32,
     pressed: Pos2,
-    /// Sens du geste, fixé par son premier mouvement : une note se transpose ou se décale, pas
-    /// les deux à la fois.
+    /// Direction of the gesture, set by its first movement: a note is either transposed or shifted
+    /// in time, not both at once.
     axis: Option<DragAxis>,
 }
 
@@ -223,25 +223,25 @@ enum DragAxis {
 }
 
 impl State {
-    /// Transpositions en cours, une par note de l'analyse.
+    /// Current transpositions, one per note of the analysis.
     fn shifts(&self, analysis: &Analysis) -> Vec<f32> {
         let mut shifts = self.shared.edits.lock().shifts.clone();
         shifts.resize(analysis.notes.len(), 0.0);
         shifts
     }
 
-    /// Édition complète de chaque note (transposition, dérive, vibrato).
+    /// Full edit of each note (transposition, drift, vibrato, time offset).
     fn note_edits(&self, analysis: &Analysis) -> Vec<NoteEdit> {
         let edits = self.shared.edits.lock();
         (0..analysis.notes.len()).map(|index| edits.note(index)).collect()
     }
 
-    /// Où chaque instant de la prise se retrouve une fois les notes décalées dans le temps.
+    /// Where each instant of the take ends up once the notes are shifted in time.
     fn time_map(&self, analysis: &Analysis) -> TimeMap {
         TimeMap::new(analysis, &self.note_edits(analysis))
     }
 
-    /// Grille de tempo de l'hôte, exprimée dans le temps de la prise.
+    /// The host's tempo grid, expressed in take time.
     fn grid(&self, analysis: &Analysis) -> Option<Tempo> {
         let grid = self.shared.grid()?;
         let start = analysis.start_pos as f64 / analysis.sample_rate as f64;
@@ -251,7 +251,7 @@ impl State {
         })
     }
 
-    /// Fait recalculer la lecture après une modification.
+    /// Asks for the playback to be recomputed after a change.
     fn render(&self) {
         self.changed.store(true, Ordering::Relaxed);
         self.executor.execute_background(Task::Render);
@@ -331,22 +331,22 @@ pub fn create(
                     overview(ui, overview_rect, state, analysis.as_deref());
                     hints(ui, hints_rect, cursor, state.text);
                 });
-            // L'hôte ne sait pas que la prise et les corrections font partie de l'état du plugin :
-            // on fait avancer un paramètre caché pour qu'il considère le projet comme modifié.
+            // The host does not know that the take and the corrections are part of the plugin
+            // state: a hidden parameter is bumped so that it considers the project modified.
             if state.changed.swap(false, Ordering::Relaxed) {
                 let revision = &state.revision.revision;
                 setter.begin_set_parameter(revision);
                 setter.set_parameter(revision, (revision.value() + 1) % REVISIONS);
                 setter.end_set_parameter(revision);
             }
-            // La prise en cours et la tête de lecture bougent sans action de l'utilisateur.
+            // The take being recorded and the playhead move without any user action.
             ctx.request_repaint();
         },
     )
 }
 
-/// Le logo : une note du piano-roll, du vert « juste » au bleu de la tête de lecture, traversée
-/// par sa courbe de hauteur. Même dessin que `docs/logo.svg`.
+/// The logo: a note of the piano roll, from the "in tune" green to the blue of the playhead,
+/// crossed by its pitch curve. Same drawing as `docs/logo.svg`.
 fn draw_logo(painter: &egui::Painter, rect: Rect) {
     let radius = rect.height() / 2.0;
     let steps = 48;
@@ -354,7 +354,7 @@ fn draw_logo(painter: &egui::Painter, rect: Rect) {
     for step in 0..=steps {
         let along = step as f32 / steps as f32;
         let x = rect.left() + along * rect.width();
-        // Bouts arrondis : la demi-hauteur suit un demi-cercle sur un rayon à chaque extrémité.
+        // Rounded ends: the half-height follows a half circle over one radius at each end.
         let inset = ((x - rect.left()).min(rect.right() - x) / radius).min(1.0);
         let half = radius * (1.0 - (1.0 - inset) * (1.0 - inset)).sqrt();
         let color = mix(IN_TUNE, ACCENT, along);
@@ -366,7 +366,7 @@ fn draw_logo(painter: &egui::Painter, rect: Rect) {
         mesh.add_triangle(2 * i + 1, 2 * i + 3, 2 * i + 2);
     }
     painter.add(Shape::mesh(mesh));
-    // Deux périodes de vibrato, à l'écart des bouts.
+    // Two periods of vibrato, away from the ends.
     let (from, to) = (rect.left() + radius * 0.75, rect.right() - radius * 0.75);
     let wave: Vec<Pos2> = (0..=40)
         .map(|step| {
@@ -378,12 +378,12 @@ fn draw_logo(painter: &egui::Painter, rect: Rect) {
     painter.add(Shape::line(wave, stroke(1.5, CURVE)));
 }
 
-/// Bouton rectangulaire sobre.
+/// Plain rectangular button.
 fn button(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool) -> egui::Response {
     toggle(ui, label, width, enabled, false)
 }
 
-/// Bouton qui reste allumé quand `on` est vrai.
+/// Button that stays lit while `on` is true.
 fn toggle(ui: &mut egui::Ui, label: &str, width: f32, enabled: bool, on: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), sense);
@@ -422,7 +422,7 @@ fn capture_button(ui: &mut egui::Ui, text: &Strings, armed: bool, capturing: boo
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, fill);
-    // La pastille clignote pendant la prise.
+    // The dot blinks during the capture.
     let pulse = if capturing {
         let time = ui.input(|input| input.time) as f32;
         0.55 + 0.45 * (time * 5.0).sin()
@@ -475,7 +475,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             state.changed.store(true, Ordering::Relaxed);
         }
 
-        // Annulation et comparaison avec l'original.
+        // Undo and comparison with the original.
         ui.add_space(6.0);
         let (edited, can_undo) = {
             let edits = shared.edits.lock();
@@ -510,12 +510,12 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
         } else {
             (text.no_take.to_owned(), TEXT_DIM)
         };
-        // Zoom et langue, à droite ; l'état occupe la place qui reste entre les deux.
+        // Zoom and language, on the right; the status takes the room left between the two.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let enabled = analysis.is_some();
             let center = state.view.t0 + state.view.t_span / 2.0;
-            // Le bouton affiche la langue en cours ; un clic passe à la suivante.
+            // The button shows the current language; a click switches to the next one.
             let lang = Lang::from_setting(&state.language.read());
             if button(ui, &lang.code().to_uppercase(), 34.0, true)
                 .on_hover_text(text.language_tip)
@@ -551,8 +551,8 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
     });
 }
 
-/// Deuxième barre : la gamme, les corrections d'ensemble, et la forme (dérive, vibrato) de la note
-/// sélectionnée ou, sans sélection, de toutes les notes.
+/// Second bar: the scale, the global corrections, and the shape (drift, vibrato) of the selected
+/// note or, with no selection, of every note.
 fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
     let shared = state.shared.clone();
     let text = state.text;
@@ -568,11 +568,11 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             ui.label(RichText::new(label).size(12.5).color(TEXT_DIM));
         };
 
-        // Gamme.
+        // Scale.
         caption(ui, text.scale);
         let mut scale = *state.scale.read();
         let chosen = scale;
-        egui::ComboBox::from_id_salt("tonique")
+        egui::ComboBox::from_id_salt("root")
             .width(52.0)
             .selected_text(RichText::new(NOTE_NAMES[scale.root as usize % 12]).color(TEXT))
             .show_ui(ui, |ui| {
@@ -582,7 +582,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             })
             .response
             .on_hover_text(text.root_tip);
-        egui::ComboBox::from_id_salt("gamme")
+        egui::ComboBox::from_id_salt("scale")
             .width(text.scale_width)
             .selected_text(RichText::new((text.scale_name)(scale.kind)).color(TEXT))
             .show_ui(ui, |ui| {
@@ -609,7 +609,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             }
         }
 
-        // Le pendant pour le rythme : tout poser sur la grille affichée.
+        // The counterpart for timing: put everything on the displayed grid.
         let grid = analysis.and_then(|analysis| state.grid(analysis));
         let tip = if grid.is_some() {
             text.quantize_all_tip
@@ -637,7 +637,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             }
         }
 
-        // Forme des notes.
+        // Shape of the notes.
         ui.add_space(2.0);
         let target = state.selected.filter(|&index| index < notes);
         let (mut drift, mut vibrato) = {
@@ -684,7 +684,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         });
 
         if editable && (drift, vibrato) != shown {
-            // Un geste de curseur = une seule étape d'annulation.
+            // One slider gesture = a single undo step.
             if !state.shaping {
                 shared.push_undo();
                 state.shaping = true;
@@ -703,7 +703,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
                 );
             }
         }
-        // Le rendu attend la fin du geste (bouton relâché, saisie validée).
+        // Rendering waits for the end of the gesture (button released, entry confirmed).
         let idle = ui.input(|input| !input.pointer.any_down()) && ui.memory(|memory| memory.focused().is_none());
         if state.shaping && idle {
             state.shaping = false;
@@ -713,7 +713,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
     });
 }
 
-/// Dessine le piano-roll et renvoie la position (temps, hauteur) sous le pointeur.
+/// Draws the piano roll and returns the position (time, pitch) under the pointer.
 fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<Arc<Analysis>>) -> Option<(f32, f32)> {
     let response = ui.interact(rect, ui.id().with("roll"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -723,7 +723,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         return None;
     }
 
-    // Nouvelle prise : on recadre la vue dessus.
+    // New take: the view is reframed on it.
     let is_new = match (&analysis, &state.framed) {
         (Some(current), Some(framed)) => !current.same_take(framed),
         (Some(_), None) => true,
@@ -732,7 +732,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     if is_new {
         state.view = View::fit(analysis.as_ref().unwrap());
         state.selected = None;
-        // Une prise qu'on vient de capturer modifie le projet ; une prise rechargée, non.
+        // A take that was just captured changes the project; a reloaded one does not.
         if std::mem::take(&mut state.captured) {
             state.changed.store(true, Ordering::Relaxed);
         }
@@ -763,7 +763,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         state.drag = None;
     }
     let view = state.view;
-    // TESSITURE_NO_HOVER=1 ignore le survol, pour des captures d'écran sans pointeur.
+    // TESSITURE_NO_HOVER=1 ignores hovering, for screenshots without a pointer.
     static NO_HOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_hover = *NO_HOVER.get_or_init(|| std::env::var_os("TESSITURE_NO_HOVER").is_some());
     let pointer = response.hover_pos().filter(|p| area.contains(*p) && !no_hover);
@@ -810,7 +810,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     let map = TimeMap::new(&analysis, &edits);
     let rate = analysis.sample_rate;
 
-    // Hors de la prise, la grille est assombrie.
+    // Outside the take, the grid is darkened.
     let shade = Color32::from_black_alpha(90);
     let x_begin = view.x(area, 0.0);
     let x_finish = view.x(area, duration);
@@ -821,7 +821,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         roll.rect_filled(Rect::from_min_max(pos2(x_finish, area.top()), area.max), 0.0, shade);
     }
 
-    // La note active est celle qu'on déplace, sinon celle sous le pointeur.
+    // The active note is the one being dragged, otherwise the one under the pointer.
     let hovered = state
         .drag
         .as_ref()
@@ -843,7 +843,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     }
     draw_pitch_curve(&roll, area, &view, &analysis, &map, &edits);
 
-    // Pendant un décalage, la ligne de grille sur laquelle le début de la note est posé ressort.
+    // During a time shift, the grid line the start of the note sits on stands out.
     if let (Some(grid), Some(drag)) = (
         grid,
         state.drag.as_ref().filter(|drag| drag.axis == Some(DragAxis::Time)),
@@ -858,7 +858,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         }
     }
 
-    // Tête de lecture de l'hôte.
+    // Host playhead.
     if state.shared.playing.load(Ordering::Relaxed) {
         let position = state.shared.play_pos.load(Ordering::Relaxed) - analysis.start_pos;
         let t = position as f32 / analysis.sample_rate;
@@ -904,8 +904,8 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         if shift != 0.0 {
             detail += &format!("  ·  {} {shift:+.2} {}", state.text.moved_by, state.text.semitones);
         }
-        // Le décalage affiché est celui qu'on entend, parfois moindre que celui demandé quand
-        // une voisine fait obstacle.
+        // The offset shown is the one that is heard, sometimes smaller than the one asked for when
+        // a neighbour is in the way.
         let start = analysis.frame_time(note.start);
         let delayed = ((map.forward_seconds(rate, start) - start) * 1000.0).round() as i32;
         if delayed != 0 {
@@ -937,14 +937,14 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         painter.galley(corner + vec2(21.0, 9.0 + title_height), detail, TEXT_DIM);
     }
 
-    // Sur une note, la barre d'aide rappelle les gestes d'édition plutôt que la position.
+    // Over a note, the help bar recalls the editing gestures rather than the position.
     if hovered.is_some() {
         return Some((f32::NAN, f32::NAN));
     }
     cursor
 }
 
-/// Note sous la position (temps, hauteur), en tenant compte des déplacements.
+/// Note under the position (time, pitch), taking the moves into account.
 fn note_at(analysis: &Analysis, shifts: &[f32], t: f32, pitch: f32) -> Option<usize> {
     analysis.notes.iter().zip(shifts).position(|(note, &shift)| {
         t >= analysis.frame_time(note.start)
@@ -953,9 +953,10 @@ fn note_at(analysis: &Analysis, shifts: &[f32], t: f32, pitch: f32) -> Option<us
     })
 }
 
-/// Édition à la souris : glisser une note la transpose (par demi-tons, librement avec Alt),
-/// double-clic la cale sur le demi-ton le plus proche, clic droit la remet à sa place. Renvoie
-/// vrai quand le geste en cours concerne une note, pour ne pas déplacer la vue en même temps.
+/// Mouse editing: dragging a note up or down transposes it (to the scale, freely with Alt),
+/// dragging it sideways shifts it in time, a double-click snaps it to the scale and a right-click
+/// opens its menu. Returns true when the current gesture is about a note, so that the view is not
+/// panned at the same time.
 fn edit_notes(
     ui: &egui::Ui,
     response: &egui::Response,
@@ -968,7 +969,7 @@ fn edit_notes(
     let view = state.view;
     let scale = *state.scale.read();
     let grid = state.grid(analysis);
-    // Les notes sont dessinées là où on les entend : on revient au temps de la prise.
+    // Notes are drawn where they are heard: go back to take time.
     let locate = |p: Pos2| {
         (
             map.inverse_seconds(analysis.sample_rate, view.time_at(area, p.x)),
@@ -1016,7 +1017,7 @@ fn edit_notes(
             match drag.axis {
                 Some(DragAxis::Pitch) => {
                     let moved = drag.origin + view.pitch_at(area, pointer.y) - drag.grabbed_at;
-                    // Sans Alt, la note se pose sur une note juste de la gamme.
+                    // Without Alt, the note lands on an exact note of the scale.
                     let target = if alt {
                         note.pitch + moved
                     } else {
@@ -1028,13 +1029,13 @@ fn edit_notes(
                 }
                 Some(DragAxis::Time) => {
                     let moved = view.time_at(area, pointer.x) - view.time_at(area, drag.pressed.x);
-                    // Au milliseconde près ; un tout petit écart revient à zéro.
+                    // To the millisecond; a tiny offset goes back to zero.
                     let mut seconds = ((drag.origin_time + moved) * 1000.0).round() / 1000.0;
                     if seconds.abs() < 0.003 {
                         seconds = 0.0;
                     }
-                    // Sans Alt, le début de la note se pose sur la ligne de grille la plus proche,
-                    // ou revient à sa place d'origine si elle est plus près.
+                    // Without Alt, the start of the note lands on the nearest grid line, or goes
+                    // back to where it was sung if that is closer.
                     if let (false, Some(grid)) = (alt, grid) {
                         let per_second = area.width() / view.t_span;
                         let start = analysis.frame_time(note.start);
@@ -1064,12 +1065,12 @@ fn edit_notes(
         .interact_pointer_pos()
         .map(locate)
         .and_then(|(t, pitch)| note_at(analysis, shifts, t, pitch));
-    // Un clic sélectionne la note visée ; dans le vide, il désélectionne.
+    // A click selects the targeted note; in empty space, it deselects.
     if response.clicked() {
         state.selected = clicked_note;
         state.menu = None;
     }
-    // Un clic droit sur une note ouvre son menu, à l'endroit visé (pour la découpe).
+    // A right-click on a note opens its menu, at the targeted place (for splitting).
     if response.secondary_clicked() {
         let pointer = response.interact_pointer_pos();
         state.menu = clicked_note.zip(pointer).map(|(index, p)| {
@@ -1094,8 +1095,7 @@ fn edit_notes(
     pressed_note.is_some() && response.is_pointer_button_down_on()
 }
 
-/// Menu d'une note : découpe à l'endroit du clic, fusion avec une voisine, calage, remise en
-/// place.
+/// Menu of a note: split where clicked, merge with a neighbour, snap, restore.
 fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
     let Some((index, frame)) = state.menu.filter(|&(index, _)| index < analysis.notes.len()) else {
         ui.close_menu();
@@ -1111,7 +1111,7 @@ fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
             .clicked()
     };
 
-    // Chaque action : une étape d'annulation, puis un nouveau rendu.
+    // Each action: one undo step, then a new rendering.
     let done = |state: &mut State, action: &dyn Fn() -> bool| {
         shared.push_undo();
         action();
@@ -1164,10 +1164,10 @@ fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
     }
 }
 
-/// Molette : défilement vertical, Maj + molette : défilement horizontal, Ctrl + molette : zoom
-/// temporel (avec Maj : zoom vertical), glisser : déplacer la vue, double-clic : tout voir.
+/// Wheel: vertical scroll, Shift + wheel: horizontal scroll, Ctrl + wheel: time zoom (with Shift:
+/// pitch zoom), drag: pan the view, double-click: show all.
 fn navigate(ui: &egui::Ui, response: &egui::Response, area: Rect, view: &mut View, analysis: &Analysis, free: bool) {
-    // `free` est faux quand le clic ou le glisser en cours concerne une note.
+    // `free` is false when the current click or drag is about a note.
     if free && response.double_clicked() {
         *view = View::fit(analysis);
     }
@@ -1185,7 +1185,7 @@ fn navigate(ui: &egui::Ui, response: &egui::Response, area: Rect, view: &mut Vie
     view.t0 -= scroll.x / area.width() * view.t_span;
     view.p0 += scroll.y / area.height() * view.p_span;
     if zoom != 1.0 {
-        // On zoome autour du pointeur.
+        // Zoom around the pointer.
         if shift {
             view.zoom_pitch(zoom, view.pitch_at(area, pointer.y));
         } else {
@@ -1216,7 +1216,7 @@ fn draw_grid(
         let class = midi.rem_euclid(12);
         let is_black = matches!(class, 1 | 3 | 6 | 8 | 10);
         let row = Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), bottom));
-        // Avec une gamme, ses notes ressortent en clair ; sinon on retrouve le dessin du clavier.
+        // With a scale, its notes stand out lighter; otherwise the keyboard pattern shows.
         let mut fill = if scale.is_chromatic() {
             if is_black {
                 ROW_BLACK
@@ -1232,7 +1232,7 @@ fn draw_grid(
             fill = mix(fill, Color32::WHITE, 0.06);
         }
         rows.rect_filled(row, 0.0, fill);
-        // Séparations Si/Do et Mi/Fa, comme sur un clavier.
+        // B/C and E/F separations, as on a keyboard.
         if class == 0 || class == 5 {
             let color = if class == 0 { GRID_STRONG } else { GRID };
             rows.line_segment(
@@ -1245,7 +1245,7 @@ fn draw_grid(
             );
         }
 
-        // Clavier.
+        // Keyboard.
         if is_black {
             let key = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.left() + GUTTER * 0.62, bottom));
             rows.rect_filled(key, 0.0, KEY_BLACK);
@@ -1284,8 +1284,8 @@ fn draw_grid(
         );
     };
 
-    // Quand l'hôte donne son tempo, la règle est en mesures et la grille suit les temps : ce
-    // sont les lignes sur lesquelles s'aimantent les notes qu'on décale.
+    // When the host gives its tempo, the ruler is in bars and the grid follows the beats: these are
+    // the lines shifted notes snap to.
     if let Some(grid) = grid {
         let per_second = (area.width() / view.t_span) as f64;
         let step = grid.step(per_second, GRID_SPACING);
@@ -1331,7 +1331,7 @@ fn draw_grid(
         return;
     }
 
-    // Sinon, règle en secondes depuis le début de la prise.
+    // Otherwise, a ruler in seconds from the start of the take.
     let steps = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
     let per_pixel = view.t_span / area.width();
     let step = steps.into_iter().find(|s| s / per_pixel >= 70.0).unwrap_or(60.0);
@@ -1359,8 +1359,8 @@ fn draw_grid(
     frame(painter);
 }
 
-/// Une note est dessinée à sa hauteur centrale exacte, avec une épaisseur qui suit le niveau et
-/// une couleur qui indique sa justesse.
+/// A note is drawn at its exact central pitch, with a thickness that follows the level and a colour
+/// that shows its tuning.
 #[allow(clippy::too_many_arguments)]
 fn draw_note(
     painter: &egui::Painter,
@@ -1372,7 +1372,7 @@ fn draw_note(
     shift: f32,
     (hovered, selected): (bool, bool),
 ) {
-    // La note est dessinée là où on l'entend.
+    // The note is drawn where it is heard.
     let x_at = |frame: usize| {
         view.x(
             area,
@@ -1393,7 +1393,7 @@ fn draw_note(
     let peak = analysis.peak_rms.max(1.0e-9);
     let width = (x_end - x_start).max(1.0);
 
-    // Une note déplacée laisse son contour à sa place d'origine.
+    // A moved note leaves its outline where it was.
     if shift != 0.0 || delayed {
         let home = view.y(area, note.pitch);
         let ghost = Rect::from_min_max(
@@ -1408,7 +1408,7 @@ fn draw_note(
         }
     }
 
-    // Au plus un point tous les deux pixels ; les extrémités sont arrondies.
+    // At most one point every two pixels; the ends are rounded.
     let frames = note.end - note.start;
     let step = ((frames as f32 * 2.0 / width).ceil() as usize).max(1);
     let round = (row_height * 0.35).min(width / 2.0).max(0.5);
@@ -1428,7 +1428,7 @@ fn draw_note(
         if frame >= note.end {
             break;
         }
-        // Points resserrés dans les arrondis.
+        // Tighter points inside the rounded ends.
         let fine = (x - x_start).min(x_end - x) < round + 2.0;
         frame += if fine { 1 } else { step };
     }
@@ -1459,7 +1459,7 @@ fn draw_note(
         stroke(if selected { 2.0 } else { 1.0 }, edge),
     ));
 
-    // Nom de la note au-dessus, quand il y a la place.
+    // Note name above, when there is room.
     if width >= 30.0 && row_height >= 11.0 {
         painter.text(
             pos2(x_start + 2.0, center - tallest - 3.0),
@@ -1480,21 +1480,21 @@ fn draw_pitch_curve(
     edits: &[NoteEdit],
 ) {
     let frames_per_pixel = view.t_span / area.width() * analysis.sample_rate / analysis.hop as f32;
-    // Deux fois plus serré, pour rester fin là où le temps est étiré.
+    // Twice as tight, to stay smooth where time is stretched.
     let step = ((frames_per_pixel / 2.0).floor() as usize).max(1);
     let seen_from = map.inverse_seconds(analysis.sample_rate, view.t0.max(0.0));
     let first = ((seen_from * analysis.sample_rate) as usize / analysis.hop).saturating_sub(step);
     let last_time = map.inverse_seconds(analysis.sample_rate, (view.t0 + view.t_span).max(0.0));
     let last = (((last_time * analysis.sample_rate) as usize / analysis.hop) + step).min(analysis.pitch.len());
 
-    // Seules les trames qui appartiennent à une note sont tracées : le reste est du bruit de détection.
+    // Only frames that belong to a note are drawn: the rest is detection noise.
     let line = stroke(1.4, CURVE);
     for (note, &edit) in analysis.notes.iter().zip(edits) {
         if note.end < first || note.start > last {
             continue;
         }
-        // La courbe montre ce qu'on entendra : transposée, et remodelée si la dérive ou le
-        // vibrato ont été réduits.
+        // The curve shows what will be heard: transposed, and reshaped if the drift or the vibrato
+        // were reduced.
         let curve = shift::target_curve(analysis, note, edit);
         let mut points: Vec<Pos2> = Vec::new();
         let mut frame = note.start.max(first);
@@ -1512,7 +1512,7 @@ fn draw_pitch_curve(
     }
 }
 
-/// Pendant la prise : l'enveloppe du signal qui arrive.
+/// During the capture: the envelope of the incoming signal.
 fn draw_live(painter: &egui::Painter, rect: Rect, area: Rect, live: &LiveEnvelope, sample_rate: f32, text: &Strings) {
     painter.rect_filled(Rect::from_min_max(rect.min, pos2(rect.right(), area.top())), 0.0, PANEL);
     let full = Rect::from_min_max(pos2(rect.left(), area.top()), rect.max);
@@ -1556,8 +1556,8 @@ fn draw_live(painter: &egui::Painter, rect: Rect, area: Rect, live: &LiveEnvelop
     );
 }
 
-/// Vue d'ensemble de la prise : niveau, notes et cadre de la zone visible. Cliquer ou glisser
-/// déplace la vue.
+/// Overview of the take: level, notes and frame of the visible area. Clicking or dragging moves the
+/// view.
 fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
     let response = ui.interact(rect, ui.id().with("overview"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -1573,7 +1573,7 @@ fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
     let duration = analysis.duration().max(1.0e-3);
     let x_of = |t: f32| inner.left() + t / duration * inner.width();
 
-    // Niveau.
+    // Level.
     let peak = analysis.peak_rms.max(1.0e-9);
     let columns = inner.width() as usize;
     let frames = analysis.rms.len();
@@ -1592,7 +1592,7 @@ fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         );
     }
 
-    // Notes, placées selon leur hauteur relative.
+    // Notes, placed by their relative pitch.
     let shifts = state.shifts(analysis);
     let map = state.time_map(analysis);
     let moved = analysis
@@ -1613,7 +1613,7 @@ fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         }
     }
 
-    // Cadre de la zone visible.
+    // Frame of the visible area.
     let left = x_of(state.view.t0.max(0.0));
     let right = x_of((state.view.t0 + state.view.t_span).min(duration)).max(left + 4.0);
     let window = Rect::from_min_max(pos2(left, rect.top() + 2.0), pos2(right, rect.bottom() - 2.0));
@@ -1654,7 +1654,7 @@ fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, text: &Strin
     let font = FontId::proportional(11.5);
     let middle = rect.center().y;
 
-    // Légende des couleurs.
+    // Colour legend.
     let mut x = rect.left() + 12.0;
     for (color, label) in [
         (IN_TUNE, text.in_tune),
@@ -1676,7 +1676,8 @@ fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, text: &Strin
         x = used.right() + 14.0;
     }
 
-    // Position du pointeur, sinon rappel des gestes. Le coin droit est réservé au redimensionnement.
+    // Pointer position, otherwise a reminder of the gestures. The right corner is kept for
+    // resizing.
     let right = pos2(rect.right() - 26.0, middle);
     let line = match cursor {
         Some((t, _)) if t.is_nan() => text.note_gestures.to_owned(),
@@ -1691,7 +1692,7 @@ fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, text: &Strin
     }
 }
 
-/// Nom de note avec la convention de Bitwig : le do central (MIDI 60) est C3.
+/// Note name with Bitwig's convention: middle C (MIDI 60) is C3.
 fn note_name(midi: i32) -> String {
     format!(
         "{}{}",

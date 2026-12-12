@@ -1,37 +1,37 @@
-//! Grille de tempo de l'hôte : où tombent les mesures, les temps et leurs divisions, pour les
-//! afficher et y aimanter les notes qu'on décale dans le temps.
+//! The host's tempo grid: where bars, beats and their subdivisions fall, to draw them and snap
+//! time-shifted notes to them.
 //!
-//! Le tempo et la mesure sont supposés constants sur la durée de la prise.
+//! The tempo and the time signature are assumed constant over the take.
 
-/// Tempo et mesure de l'hôte, rapportés à la position du transport.
+/// Host tempo and time signature, relative to the transport position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tempo {
-    /// Noires par minute.
+    /// Quarter notes per minute.
     pub bpm: f64,
-    /// Position en noires qu'aurait le transport à l'échantillon zéro.
+    /// Position in quarter notes the transport would have at sample zero.
     pub anchor: f64,
-    /// Longueur d'une mesure, en noires.
+    /// Length of a bar, in quarter notes.
     pub bar: f64,
 }
 
 impl Tempo {
-    /// Position en noires à un instant du transport, en secondes.
+    /// Position in quarter notes at a transport time, in seconds.
     pub fn beats_at(&self, seconds: f64) -> f64 {
         self.anchor + seconds * self.bpm / 60.0
     }
 
-    /// Instant du transport, en secondes, d'une position en noires.
+    /// Transport time, in seconds, of a position in quarter notes.
     pub fn seconds_at(&self, beats: f64) -> f64 {
         (beats - self.anchor) * 60.0 / self.bpm
     }
 
-    /// Pas de la grille, en noires, pour que deux lignes soient écartées d'au moins `least`
-    /// pixels : la double croche si on a zoomé assez, sinon la croche, la noire, la mesure, puis
-    /// des groupes de mesures.
+    /// Grid step, in quarter notes, such that two lines are at least `least` pixels apart: the
+    /// sixteenth note when zoomed in enough, otherwise the eighth note, the quarter note, the bar,
+    /// then groups of bars.
     pub fn step(&self, pixels_per_second: f64, least: f64) -> f64 {
         let pixels_per_beat = pixels_per_second * 60.0 / self.bpm;
         for step in [0.25, 0.5, 1.0] {
-            // Une division qui ne tombe pas juste dans la mesure n'est pas proposée.
+            // A subdivision that does not divide the bar evenly is not offered.
             let fits = (self.bar / step).fract().abs() < 1.0e-9;
             if fits && step < self.bar && step * pixels_per_beat >= least {
                 return step;
@@ -44,12 +44,12 @@ impl Tempo {
         step
     }
 
-    /// Ligne de la grille la plus proche d'un instant du transport, en secondes.
+    /// Grid line nearest to a transport time, in seconds.
     pub fn nearest(&self, seconds: f64, step: f64) -> f64 {
         self.seconds_at((self.beats_at(seconds) / step).round() * step)
     }
 
-    /// Numéro de mesure (à partir de 1) et temps dans la mesure (à partir de 1) d'une position.
+    /// Bar number (from 1) and beat within the bar (from 1) of a position.
     pub fn bar_and_beat(&self, beats: f64) -> (i64, f64) {
         let bar = (beats / self.bar + 1.0e-9).floor();
         (bar as i64 + 1, beats - bar * self.bar + 1.0)
@@ -82,13 +82,13 @@ mod tests {
 
     #[test]
     fn the_step_follows_the_zoom() {
-        // À 120 à la noire, une noire dure une demi-seconde.
+        // At 120 bpm, a quarter note lasts half a second.
         assert_eq!(GRID.step(400.0, 14.0), 0.25);
         assert_eq!(GRID.step(80.0, 14.0), 0.5);
         assert_eq!(GRID.step(40.0, 14.0), 1.0);
         assert_eq!(GRID.step(10.0, 14.0), 4.0);
         assert_eq!(GRID.step(2.0, 14.0), 16.0);
-        // En 6/8, la mesure fait trois noires.
+        // In 6/8, the bar is three quarter notes long.
         let compound = Tempo { bar: 3.0, ..GRID };
         assert_eq!(compound.step(10.0, 14.0), 3.0);
     }
@@ -98,7 +98,7 @@ mod tests {
         assert!((GRID.nearest(1.04, 0.25) - 1.0).abs() < 1.0e-12);
         assert!((GRID.nearest(1.07, 0.25) - 1.125).abs() < 1.0e-12);
         let late = Tempo { anchor: 0.5, ..GRID };
-        // Le transport est en avance d'une croche : les temps tombent un quart de seconde plus tôt.
+        // The transport is an eighth note ahead: beats fall a quarter of a second earlier.
         assert!((late.nearest(0.3, 1.0) - 0.25).abs() < 1.0e-12);
     }
 

@@ -1,10 +1,10 @@
-//! Gamme sur laquelle les notes sont calées.
+//! Scale the notes snap to.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ScaleKind {
-    /// Tous les demi-tons.
+    /// Every semitone.
     #[default]
     Chromatic,
     Major,
@@ -24,7 +24,7 @@ impl ScaleKind {
         ScaleKind::MinorPentatonic,
     ];
 
-    /// Degrés de la gamme, en demi-tons au-dessus de la tonique.
+    /// Degrees of the scale, in semitones above the root.
     fn degrees(self) -> &'static [i32] {
         match self {
             ScaleKind::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -39,7 +39,7 @@ impl ScaleKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Scale {
-    /// Tonique : 0 = do, 1 = do dièse… 11 = si.
+    /// Root: 0 = C, 1 = C sharp… 11 = B.
     pub root: u8,
     pub kind: ScaleKind,
 }
@@ -54,8 +54,8 @@ impl Scale {
         self.kind.degrees().contains(&degree)
     }
 
-    /// La note de la gamme la plus proche d'une hauteur (numéro MIDI fractionnaire). À égale
-    /// distance, c'est la note du bas qui l'emporte.
+    /// The note of the scale nearest to a pitch (fractional MIDI number). At equal distance, the
+    /// lower note wins.
     pub fn snap(&self, pitch: f32) -> f32 {
         let nearest = pitch.round() as i32;
         (0..=6)
@@ -88,7 +88,7 @@ mod tests {
         };
         let inside: Vec<i32> = (60..72).filter(|&midi| c_major.contains(midi)).collect();
         assert_eq!(inside, vec![60, 62, 64, 65, 67, 69, 71]);
-        // Un do dièse un peu bas tombe sur do, un peu haut sur ré.
+        // A slightly flat C sharp lands on C, a slightly sharp one on D.
         assert_eq!(c_major.snap(60.9), 60.0);
         assert_eq!(c_major.snap(61.2), 62.0);
         assert_eq!(c_major.snap(61.0), 60.0);

@@ -1,9 +1,8 @@
-//! Sauvegarde de la prise et des corrections avec l'état du plugin, donc avec le projet de l'hôte.
+//! Saving the take and the corrections with the plugin state, hence with the host project.
 //!
-//! La prise est enregistrée en PCM 16 bits. Pour qu'un projet rechargé retrouve exactement les
-//! mêmes notes, l'analyse travaille toujours sur la prise passée par ce format (voir
-//! [`quantize`]) : les corrections, repérées par le rang de leur note, retombent ainsi au bon
-//! endroit.
+//! The take is stored as 16-bit PCM. For a reloaded project to find exactly the same notes, the
+//! analysis always works on the take as it comes out of that format (see [`quantize`]): the
+//! corrections, identified by the index of their note, then land in the right place.
 
 use crate::capture::Shared;
 use base64::engine::general_purpose::STANDARD;
@@ -13,28 +12,28 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-/// Ce qui est écrit dans l'état du plugin. Une prise vide a un champ `pcm` vide.
+/// What is written to the plugin state. An empty take has an empty `pcm` field.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct SavedTake {
     pub sample_rate: f32,
-    /// Position du transport (en échantillons) au début de la prise.
+    /// Transport position (in samples) at the start of the take.
     pub start_pos: i64,
-    /// Échantillons mono, 16 bits petit-boutistes, en base64.
+    /// Mono samples, 16-bit little-endian, as base64.
     pub pcm: String,
-    /// Découpage en notes (première trame, trame après la dernière), que l'utilisateur a pu
-    /// retoucher. Vide dans les projets enregistrés avant la découpe et la fusion : l'analyse
-    /// refait alors le découpage.
+    /// Segmentation into notes (first frame, frame after the last), which the user may have
+    /// retouched. Empty in projects saved before splitting and merging existed: the analysis then
+    /// redoes the segmentation.
     #[serde(default)]
     pub notes: Vec<(usize, usize)>,
-    /// Transposition de chaque note, en demi-tons.
+    /// Transposition of each note, in semitones.
     pub shifts: Vec<f32>,
-    /// Part de la dérive et du vibrato conservée pour chaque note ; absents des projets
-    /// enregistrés avant l'arrivée de ces réglages.
+    /// Share of the drift and of the vibrato kept for each note; missing from projects saved before
+    /// these settings existed.
     #[serde(default)]
     pub drift: Vec<f32>,
     #[serde(default)]
     pub vibrato: Vec<f32>,
-    /// Décalage de chaque note dans le temps, en secondes ; absent des projets plus anciens.
+    /// Time offset of each note, in seconds; missing from older projects.
     #[serde(default)]
     pub time: Vec<f32>,
 }
@@ -47,7 +46,7 @@ fn from_i16(value: i16) -> f32 {
     value as f32 / 32_767.0
 }
 
-/// Ramène des échantillons aux valeurs qu'ils auront après un aller-retour par la sauvegarde.
+/// Brings samples to the values they will have after a round trip through saving.
 pub fn quantize(samples: &mut [f32]) {
     for sample in samples {
         *sample = from_i16(to_i16(*sample));
@@ -62,7 +61,7 @@ pub fn encode(samples: &[f32]) -> String {
     STANDARD.encode(bytes)
 }
 
-/// Renvoie `None` si la chaîne n'est pas du base64 valide.
+/// Returns `None` if the string is not valid base64.
 pub fn decode(pcm: &str) -> Option<Vec<f32>> {
     let bytes = STANDARD.decode(pcm).ok()?;
     Some(
@@ -75,13 +74,13 @@ pub fn decode(pcm: &str) -> Option<Vec<f32>> {
     )
 }
 
-/// Champ persistant du plugin : il lit et écrit directement l'état partagé.
+/// Persistent field of the plugin: it reads and writes the shared state directly.
 pub struct TakeState(pub Arc<Shared>);
 
 impl<'a> PersistentField<'a, SavedTake> for TakeState {
     fn set(&self, saved: SavedTake) {
-        // L'analyse d'une longue prise prend quelques secondes : elle ne doit pas bloquer l'hôte
-        // pendant qu'il charge le projet.
+        // Analysing a long take takes a few seconds: it must not block the host while it loads the
+        // project.
         let shared = self.0.clone();
         shared.analyzing.store(true, Ordering::Release);
         std::thread::spawn(move || shared.restore(&saved));
@@ -111,10 +110,10 @@ mod tests {
         let mut again = samples.clone();
         quantize(&mut again);
         assert_eq!(again, samples);
-        assert!(decode("pas du base64 !").is_none());
+        assert!(decode("not base64!").is_none());
     }
 
-    /// Un projet rechargé retrouve la prise, les mêmes notes, les corrections et la lecture.
+    /// A reloaded project gets back the take, the same notes, the corrections and the playback.
     #[test]
     fn a_saved_take_comes_back_with_its_corrections() {
         let rate = 44_100.0;
@@ -134,12 +133,12 @@ mod tests {
         original.set_time(3, -0.04);
         original.render();
 
-        // Aller-retour par le même JSON que l'état du plugin.
+        // Round trip through the same JSON as the plugin state.
         let json = serde_json_like(&original.save());
         let reloaded = Shared::new();
         reloaded.restore(&json);
 
-        let restored = reloaded.analysis.lock().clone().expect("la prise est restaurée");
+        let restored = reloaded.analysis.lock().clone().expect("the take is restored");
         assert_eq!(restored.start_pos, 12_345);
         assert_eq!(restored.sample_rate, rate);
         assert_eq!(restored.samples, analysis.samples);
@@ -157,11 +156,11 @@ mod tests {
         assert_eq!(a.start_pos, b.start_pos);
         drop((a, b));
 
-        // Ce qui est rechargé se resauvegarde à l'identique.
+        // What is reloaded is saved again identically.
         assert_eq!(reloaded.save(), original.save());
     }
 
-    /// Les notes coupées et fusionnées à la main reviennent telles quelles.
+    /// Notes split and merged by hand come back as they were.
     #[test]
     fn a_retouched_segmentation_is_saved() {
         let original = Shared::new();
@@ -182,7 +181,7 @@ mod tests {
         assert_eq!(reloaded.analysis.lock().as_ref().unwrap().notes, retouched.notes);
         assert_eq!(reloaded.edits.lock().shifts, original.edits.lock().shifts);
 
-        // Un découpage incohérent est ignoré au profit de celui de l'analyse.
+        // An inconsistent segmentation is ignored in favour of the analysis's own.
         let mut broken = saved.clone();
         broken.notes = vec![(50, 40), (10, 20)];
         let fallback = Shared::new();
@@ -190,7 +189,7 @@ mod tests {
         assert_eq!(fallback.analysis.lock().as_ref().unwrap().notes, detected.notes);
     }
 
-    /// Aller-retour par la sérialisation JSON qu'utilise nih-plug pour les champs persistants.
+    /// Round trip through the JSON serialisation nih-plug uses for persistent fields.
     fn serde_json_like(saved: &SavedTake) -> SavedTake {
         use nih_plug::params::persist::{deserialize_field, serialize_field};
         deserialize_field(&serialize_field(saved).unwrap()).unwrap()
@@ -230,7 +229,7 @@ mod tests {
         assert!(reloaded.playback.lock().ranges.is_empty());
     }
 
-    /// Un projet enregistré avant les réglages de dérive et de vibrato se recharge quand même.
+    /// A project saved before the drift and vibrato settings still reloads.
     #[test]
     fn a_state_saved_by_an_older_version_still_loads() {
         use nih_plug::params::persist::deserialize_field;

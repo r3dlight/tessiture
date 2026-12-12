@@ -1,12 +1,12 @@
 #!/bin/sh
-# Produit les manuels en HTML dans docs/html/, à partir des fichiers Markdown.
-# Chaque page est autonome : la feuille de style et les images y sont incluses.
-# Nécessite pandoc (sudo apt install pandoc).
+# Builds the HTML manuals in docs/html/ from the Markdown files.
+# Each page is standalone: the stylesheet and the images are embedded.
+# Requires pandoc (sudo apt install pandoc).
 set -e
 cd "$(dirname "$0")"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
 mkdir -p html
-build() { # fichier langue titre pied
+build() { # file language title footer
     printf '<footer>%s</footer>\n' "$4" > html/.footer
     pandoc "$1.md" -f gfm -t html5 --standalone --embed-resources \
         --css manual.css --lua-filter links.lua --include-after-body html/.footer \

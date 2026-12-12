@@ -1,4 +1,4 @@
-/* Feuille de style des manuels de Tessiture — couleurs reprises de l'interface du plugin. */
+/* Stylesheet of the Tessiture manuals: colours taken from the plugin's interface. */
 :root {
   --bg: #f6f7f9;
   --surface: #ffffff;
@@ -83,12 +83,12 @@ img {
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
 }
-/* Le logo, en tête de page. */
+/* The logo, at the top of the page. */
 img[alt="Tessiture"] { margin: 0 0 1.2rem; border: 0; border-radius: 0; box-shadow: none; }
 ul, ol { padding-left: 1.4rem; margin: 0 0 1rem; }
 li { margin: .3rem 0; }
 li::marker { color: var(--accent); font-weight: 600; }
-/* Le sommaire : la première liste numérotée, juste après son titre. */
+/* The table of contents: the first numbered list, right after its heading. */
 h2:first-of-type + ol {
   columns: 2;
   column-gap: 2.5rem;

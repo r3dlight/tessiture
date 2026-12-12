@@ -1,7 +1,7 @@
-//! Textes de l'interface, en français et en anglais.
+//! Interface texts, in French and in English.
 //!
-//! Pour ajouter une langue : une variante dans [`Lang`], son code dans `ALL`, `code()` et
-//! `strings()`, puis une constante [`Strings`] traduite. Le compilateur signale tout texte oublié.
+//! To add a language: a variant in [`Lang`], its code in `ALL`, `code()` and `strings()`, then a
+//! translated [`Strings`] constant. The compiler flags any missing text.
 
 use crate::scale::ScaleKind;
 
@@ -14,7 +14,7 @@ pub enum Lang {
 impl Lang {
     pub const ALL: [Lang; 2] = [Lang::Fr, Lang::En];
 
-    /// Code enregistré avec l'état du plugin et affiché sur le bouton de langue.
+    /// Code saved with the plugin state and shown on the language button.
     pub fn code(self) -> &'static str {
         match self {
             Lang::Fr => "fr",
@@ -29,19 +29,19 @@ impl Lang {
         }
     }
 
-    /// La langue suivante, pour le bouton qui les fait défiler.
+    /// The next language, for the button that cycles through them.
     pub fn next(self) -> Lang {
         let index = Self::ALL.iter().position(|&lang| lang == self).unwrap_or(0);
         Self::ALL[(index + 1) % Self::ALL.len()]
     }
 
-    /// Reconnaît un code ou une locale (`fr`, `fr_FR.UTF-8`, `en-GB`…).
+    /// Recognises a code or a locale (`fr`, `fr_FR.UTF-8`, `en-GB`…).
     pub fn from_locale(locale: &str) -> Option<Lang> {
         let prefix = locale.get(..2)?.to_ascii_lowercase();
         Self::ALL.into_iter().find(|lang| lang.code() == prefix)
     }
 
-    /// Langue du système d'après `LC_ALL`, `LC_MESSAGES` puis `LANG` ; l'anglais à défaut.
+    /// System language from `LC_ALL`, `LC_MESSAGES` then `LANG`; English by default.
     pub fn system() -> Lang {
         ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
@@ -51,7 +51,7 @@ impl Lang {
             .unwrap_or(Lang::En)
     }
 
-    /// Le réglage enregistré est vide tant que l'utilisateur n'a pas choisi : on suit le système.
+    /// The saved setting is empty until the user chooses: the system is followed.
     pub fn from_setting(setting: &str) -> Lang {
         Self::from_locale(setting).unwrap_or_else(Self::system)
     }
@@ -70,7 +70,7 @@ pub struct Strings {
     pub zoom_out_tip: &'static str,
     pub language_tip: &'static str,
     pub snap_all: &'static str,
-    /// Largeur du bouton, qui dépend de la longueur du texte.
+    /// Width of the button, which depends on the length of the text.
     pub snap_all_width: f32,
     pub snap_all_tip: &'static str,
     pub quantize_all: &'static str,
@@ -85,7 +85,7 @@ pub struct Strings {
     pub root_tip: &'static str,
     pub scale_tip: &'static str,
     pub scale_name: fn(ScaleKind) -> &'static str,
-    /// Largeur de la liste des gammes, qui dépend du nom le plus long.
+    /// Width of the scale list, which depends on the longest name.
     pub scale_width: f32,
     pub all_notes: &'static str,
     pub note: &'static str,
@@ -102,7 +102,7 @@ pub struct Strings {
     pub analyzing: &'static str,
     pub no_take: &'static str,
     pub no_take_detail: &'static str,
-    /// Nombre de notes détectées, accordé au pluriel.
+    /// Number of detected notes, with the right plural.
     pub notes_detected: fn(usize) -> String,
 
     pub in_tune: &'static str,

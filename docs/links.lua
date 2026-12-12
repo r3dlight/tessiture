@@ -1,4 +1,4 @@
--- Dans les pages HTML, les liens entre manuels pointent vers les pages HTML.
+-- In the HTML pages, links between manuals point to the HTML pages.
 function Link(link)
   link.target = link.target:gsub("^(MANUE?[AL]L?[%.%a]*)%.md", "%1.html")
   return link

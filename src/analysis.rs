@@ -1,59 +1,59 @@
-//! Analyse hors temps réel d'une prise monophonique : suivi de hauteur (YIN) puis découpage en
-//! notes. Rien ici ne dépend du plugin, ce module se teste seul.
+//! Offline analysis of a monophonic take: pitch tracking (YIN), then segmentation into notes.
+//! Nothing here depends on the plugin; this module is tested on its own.
 
 use realfft::RealFftPlanner;
 use std::sync::Arc;
 
-/// Plus basse et plus haute fondamentales recherchées (Hz) : à peu près Do1 – Do6.
+/// Lowest and highest fundamentals looked for (Hz): roughly C1 to C6.
 const F_MIN: f32 = 65.0;
 const F_MAX: f32 = 1100.0;
-/// Pas d'analyse et durée de la fenêtre d'intégration, en secondes.
+/// Analysis hop and length of the integration window, in seconds.
 const HOP_SECONDS: f32 = 0.005;
 const WINDOW_SECONDS: f32 = 0.025;
-/// Seuils YIN sur la différence normalisée cumulée.
+/// YIN thresholds on the cumulative mean normalised difference.
 const YIN_THRESHOLD: f32 = 0.12;
 const YIN_VOICED_MAX: f32 = 0.30;
-/// Niveau en dessous duquel une trame est considérée comme du silence.
+/// Level below which a frame counts as silence.
 const ABSOLUTE_GATE: f32 = 1.0e-3;
 const RELATIVE_GATE: f32 = 0.02;
 
-/// Découpage en notes.
+/// Segmentation into notes.
 const SPLIT_SEMITONES: f32 = 0.75;
 const SPLIT_SECONDS: f32 = 0.040;
 const MIN_NOTE_SECONDS: f32 = 0.060;
 const MAX_GAP_SECONDS: f32 = 0.020;
-/// Une note tenue est recoupée là où le niveau retombe sous cette fraction de ce qui l'entoure
-/// (note répétée à la même hauteur).
+/// A held note is split where the level drops below this fraction of what surrounds it (a note
+/// repeated at the same pitch).
 const DIP_RATIO: f32 = 0.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
-    /// Première trame de la note.
+    /// First frame of the note.
     pub start: usize,
-    /// Trame suivant la dernière (exclusive).
+    /// Frame after the last one (exclusive).
     pub end: usize,
-    /// Hauteur centrale, en numéro de note MIDI fractionnaire.
+    /// Central pitch, as a fractional MIDI note number.
     pub pitch: f32,
-    /// Niveau RMS moyen.
+    /// Mean RMS level.
     pub level: f32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Analysis {
     pub sample_rate: f32,
-    /// Nombre d'échantillons entre deux trames.
+    /// Number of samples between two frames.
     pub hop: usize,
     pub n_samples: usize,
-    /// Position du transport (en échantillons) au début de la prise.
+    /// Transport position (in samples) at the start of the take.
     pub start_pos: i64,
-    /// Hauteur par trame en note MIDI fractionnaire, `NAN` si la trame n'est pas voisée.
+    /// Pitch of each frame as a fractional MIDI note, `NAN` if the frame is unvoiced.
     pub pitch: Vec<f32>,
-    /// Niveau RMS par trame.
+    /// RMS level of each frame.
     pub rms: Vec<f32>,
     pub peak_rms: f32,
     pub notes: Vec<Note>,
-    /// La prise elle-même, pour pouvoir transposer ses notes. Partagée entre les versions de
-    /// l'analyse qui ne diffèrent que par le découpage en notes.
+    /// The take itself, so that its notes can be transposed. Shared between versions of the
+    /// analysis that only differ in their segmentation.
     pub samples: Arc<Vec<f32>>,
 }
 
@@ -62,12 +62,12 @@ impl Analysis {
         self.n_samples as f32 / self.sample_rate
     }
 
-    /// La même prise avec un autre découpage en notes.
+    /// The same take with another segmentation into notes.
     pub fn with_notes(&self, notes: Vec<Note>) -> Analysis {
         Analysis { notes, ..self.clone() }
     }
 
-    /// La note qui couvrirait les trames `start..end`, ou `None` si aucune n'a de hauteur.
+    /// The note that would cover frames `start..end`, or `None` if none of them has a pitch.
     pub fn note_over(&self, start: usize, end: usize) -> Option<Note> {
         if start >= end || end > self.pitch.len() {
             return None;
@@ -75,7 +75,7 @@ impl Analysis {
         note_from(&self.pitch, &self.rms, start, end)
     }
 
-    /// Vrai si l'autre analyse porte sur la même prise (seules les notes peuvent différer).
+    /// True if the other analysis is about the same take (only the notes may differ).
     pub fn same_take(&self, other: &Analysis) -> bool {
         Arc::ptr_eq(&self.samples, &other.samples)
     }
@@ -84,7 +84,7 @@ impl Analysis {
         (frame * self.hop) as f32 / self.sample_rate
     }
 
-    /// Étendue (min, max) des hauteurs détectées, si la prise contient des trames voisées.
+    /// Range (min, max) of the detected pitches, if the take has voiced frames.
     pub fn pitch_range(&self) -> Option<(f32, f32)> {
         let mut range: Option<(f32, f32)> = None;
         for &p in self.pitch.iter().filter(|p| !p.is_nan()) {
@@ -101,7 +101,7 @@ pub fn hz_to_midi(hz: f32) -> f32 {
     69.0 + 12.0 * (hz / 440.0).log2()
 }
 
-/// Analyse complète d'une prise mono.
+/// Full analysis of a mono take.
 pub fn analyze(samples: &[f32], sample_rate: f32, start_pos: i64) -> Analysis {
     let hop = ((sample_rate * HOP_SECONDS).round() as usize).max(1);
     let (mut pitch, rms) = track_pitch(samples, sample_rate, hop);
@@ -132,9 +132,8 @@ pub fn analyze(samples: &[f32], sample_rate: f32, start_pos: i64) -> Analysis {
     }
 }
 
-/// YIN, avec la fonction de différence calculée par FFT. Renvoie la hauteur (note MIDI, `NAN` si
-/// non voisée) et le niveau RMS de chaque trame ; la trame `i` est centrée sur l'échantillon
-/// `i * hop`.
+/// YIN, with the difference function computed by FFT. Returns the pitch (MIDI note, `NAN` if
+/// unvoiced) and the RMS level of each frame; frame `i` is centred on sample `i * hop`.
 fn track_pitch(samples: &[f32], sample_rate: f32, hop: usize) -> (Vec<f32>, Vec<f32>) {
     let tau_max = (sample_rate / F_MIN).ceil() as usize;
     let tau_min = ((sample_rate / F_MAX).floor() as usize).max(2);
@@ -160,7 +159,7 @@ fn track_pitch(samples: &[f32], sample_rate: f32, hop: usize) -> (Vec<f32>, Vec<
     let half = (frame_len / 2) as isize;
 
     for index in 0..n_frames {
-        // Trame centrée, complétée par des zéros aux extrémités de la prise.
+        // Centred frame, zero-padded at both ends of the take.
         let first = (index * hop) as isize - half;
         for (j, slot) in frame.iter_mut().enumerate() {
             let position = first + j as isize;
@@ -177,7 +176,7 @@ fn track_pitch(samples: &[f32], sample_rate: f32, hop: usize) -> (Vec<f32>, Vec<
         }
         rms.push(((energy[frame_len] / frame_len as f64) as f32).sqrt());
 
-        // Corrélation entre le début de la trame et la trame entière.
+        // Correlation between the start of the frame and the whole frame.
         head.fill(0.0);
         head[..window].copy_from_slice(&frame[..window]);
         full.fill(0.0);
@@ -190,7 +189,7 @@ fn track_pitch(samples: &[f32], sample_rate: f32, hop: usize) -> (Vec<f32>, Vec<
         inverse.process(&mut head_spectrum, &mut correlation).unwrap();
         let scale = 1.0 / fft_len as f64;
 
-        // Différence normalisée cumulée.
+        // Cumulative mean normalised difference.
         let energy_head = energy[window];
         let mut running = 0.0f64;
         cmnd[0] = 1.0;
@@ -214,7 +213,7 @@ fn track_pitch(samples: &[f32], sample_rate: f32, hop: usize) -> (Vec<f32>, Vec<
     (pitch, rms)
 }
 
-/// Choisit la période (en échantillons, fractionnaire) dans la différence normalisée cumulée.
+/// Picks the period (in samples, fractional) from the cumulative mean normalised difference.
 fn pick_period(cmnd: &[f32], tau_min: usize, tau_max: usize) -> Option<f32> {
     let mut chosen = None;
     let mut tau = tau_min;
@@ -240,7 +239,7 @@ fn pick_period(cmnd: &[f32], tau_min: usize, tau_max: usize) -> Option<f32> {
         }
     };
 
-    // Interpolation parabolique autour du minimum.
+    // Parabolic interpolation around the minimum.
     let (a, b, c) = (cmnd[tau - 1], cmnd[tau], cmnd[tau + 1]);
     let denominator = a - 2.0 * b + c;
     let offset = if denominator.abs() > 1.0e-12 {
@@ -251,7 +250,7 @@ fn pick_period(cmnd: &[f32], tau_min: usize, tau_max: usize) -> Option<f32> {
     Some(tau as f32 + offset)
 }
 
-/// Médiane sur 5 trames, pour éliminer les sauts d'octave isolés.
+/// Median over 5 frames, to remove isolated octave jumps.
 fn median_filter(pitch: &mut [f32]) {
     let source = pitch.to_vec();
     let mut neighbours = [0.0f32; 5];
@@ -273,7 +272,7 @@ fn median_filter(pitch: &mut [f32]) {
     }
 }
 
-/// Comble les trous non voisés très courts quand la hauteur est la même de part et d'autre.
+/// Fills very short unvoiced gaps when the pitch is the same on both sides.
 fn bridge_gaps(pitch: &mut [f32], max_gap: usize) {
     let mut index = 1;
     while index < pitch.len() {
@@ -299,8 +298,8 @@ fn bridge_gaps(pitch: &mut [f32], max_gap: usize) {
     }
 }
 
-/// Découpe la courbe de hauteur en notes : une note se termine sur une trame non voisée, ou quand
-/// la hauteur s'écarte durablement de la moyenne de la note en cours.
+/// Splits the pitch curve into notes: a note ends on an unvoiced frame, or when the pitch stays
+/// away from the mean of the current note.
 fn segment(pitch: &[f32], rms: &[f32], frames_per_second: f32) -> Vec<Note> {
     let split_frames = ((SPLIT_SECONDS * frames_per_second).round() as usize).max(1);
     let min_frames = ((MIN_NOTE_SECONDS * frames_per_second).round() as usize).max(1);
@@ -313,7 +312,7 @@ fn segment(pitch: &[f32], rms: &[f32], frames_per_second: f32) -> Vec<Note> {
         notes.extend(note_from(pitch, rms, start, end));
     };
 
-    // Une réattaque à la même hauteur ne change pas la courbe : on la repère au creux de niveau.
+    // A re-attack at the same pitch does not change the curve: it shows as a dip in level.
     let mut close = |start: usize, end: usize| {
         let mut from = start;
         while let Some(dip) = level_dip(&rms[from..end], min_frames) {
@@ -357,7 +356,7 @@ fn segment(pitch: &[f32], rms: &[f32], frames_per_second: f32) -> Vec<Note> {
                 deviating = 0;
             }
         } else {
-            // Les trames écartées qui n'ont pas duré font partie de la note (vibrato, glissé).
+            // Deviating frames that did not last belong to the note (vibrato, slide).
             sum += pitch[index - deviating..=index].iter().sum::<f32>();
             count += deviating + 1;
             deviating = 0;
@@ -369,8 +368,8 @@ fn segment(pitch: &[f32], rms: &[f32], frames_per_second: f32) -> Vec<Note> {
     notes
 }
 
-/// Construit la note qui couvre les trames `start..end`. Sa hauteur centrale est la médiane des
-/// trames voisées, en ignorant l'attaque et la fin ; `None` si aucune trame n'est voisée.
+/// Builds the note that covers frames `start..end`. Its central pitch is the median of the voiced
+/// frames, ignoring the attack and the release; `None` if no frame is voiced.
 fn note_from(pitch: &[f32], rms: &[f32], start: usize, end: usize) -> Option<Note> {
     let voiced =
         |range: std::ops::Range<usize>| -> Vec<f32> { pitch[range].iter().copied().filter(|p| !p.is_nan()).collect() };
@@ -391,7 +390,7 @@ fn note_from(pitch: &[f32], rms: &[f32], start: usize, end: usize) -> Option<Not
     })
 }
 
-/// Cherche le premier creux de niveau marqué, à au moins `margin` trames de chaque bord.
+/// Looks for the first marked dip in level, at least `margin` frames away from each edge.
 fn level_dip(rms: &[f32], margin: usize) -> Option<usize> {
     if rms.len() < 2 * margin + 1 {
         return None;
@@ -411,8 +410,8 @@ fn level_dip(rms: &[f32], margin: usize) -> Option<usize> {
     None
 }
 
-/// Signal de synthèse pour les tests et la démo : une suite de `(note MIDI, durée, silence après)`
-/// jouée avec quelques harmoniques et un léger vibrato.
+/// Synthetic signal for the tests and the demo: a sequence of `(MIDI note, duration, silence
+/// after)` played with a few harmonics and a slight vibrato.
 pub fn synth_melody(sample_rate: f32, melody: &[(f32, f32, f32)], vibrato_semitones: f32) -> Vec<f32> {
     let mut out = Vec::new();
     let mut phase = 0.0f64;
@@ -450,7 +449,7 @@ mod tests {
             let analysis = analyze(&samples, SR, 0);
             assert_eq!(analysis.notes.len(), 1, "midi {midi}: {:?}", analysis.notes);
             let error = (analysis.notes[0].pitch - midi).abs();
-            assert!(error < 0.05, "midi {midi}: erreur de {error} demi-ton");
+            assert!(error < 0.05, "midi {midi}: error of {error} semitone");
         }
     }
 
@@ -465,7 +464,7 @@ mod tests {
             for (note, &(midi, ..)) in analysis.notes.iter().zip(&melody) {
                 assert!((note.pitch - midi).abs() < 0.1, "{rate} Hz: {found:?}");
             }
-            // Les notes sont placées au bon endroit dans le temps.
+            // The notes are at the right place in time.
             let first = &analysis.notes[0];
             assert!(analysis.frame_time(first.start) < 0.03);
             assert!((analysis.frame_time(first.end) - 0.5).abs() < 0.03);

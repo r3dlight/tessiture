@@ -1,8 +1,8 @@
-#![allow(semicolon_in_expressions_from_non_local_macros)] // macro VST3 de nih-plug
+#![allow(semicolon_in_expressions_from_non_local_macros)] // nih-plug's VST3 macro
 
-//! Tessiture : éditeur de hauteur monophonique. Le plugin capture l'audio pendant la lecture de
-//! l'hôte, analyse la hauteur et affiche les notes détectées ; les notes que l'utilisateur déplace
-//! sont rejouées transposées, en synchro avec le transport. Le reste de l'audio passe tel quel.
+//! Tessiture: monophonic pitch editor. The plugin captures audio while the host plays, analyses the
+//! pitch and shows the detected notes; the notes the user moves are played back transposed, in sync
+//! with the transport. The rest of the audio passes through.
 
 pub mod analysis;
 pub mod capture;
@@ -22,7 +22,7 @@ use std::sync::Arc;
 pub struct Tessiture {
     params: Arc<TessitureParams>,
     shared: Arc<Shared>,
-    /// Copie du tampon courant pour le thread audio, qui ne prend jamais de verrou.
+    /// Copy of the current buffer for the audio thread, which never takes a lock.
     capture: Arc<CaptureBuffer>,
     capturing: bool,
 }
@@ -31,36 +31,36 @@ pub struct Tessiture {
 pub struct TessitureParams {
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
-    /// Langue de l'interface (`fr`, `en`) ; vide tant que l'utilisateur n'a pas choisi, auquel
-    /// cas on suit la langue du système.
+    /// Interface language (`fr`, `en`); empty until the user chooses, in which case the system
+    /// language is followed.
     #[persist = "language"]
     language: Arc<parking_lot::RwLock<String>>,
-    /// Gamme sur laquelle les notes sont calées.
+    /// Scale the notes snap to.
     #[persist = "scale"]
     scale: Arc<parking_lot::RwLock<scale::Scale>>,
-    /// La prise et ses corrections, sauvegardées avec le projet de l'hôte.
+    /// The take and its corrections, saved with the host project.
     #[persist = "take"]
     take: persist::TakeState,
-    /// Compteur sans effet sur le son. L'interface le fait avancer à chaque modification pour
-    /// que l'hôte sache que le projet a changé et propose de le sauvegarder.
+    /// Counter with no effect on the sound. The interface bumps it on every change so that the host
+    /// knows the project changed and offers to save it.
     #[id = "revision"]
     pub(crate) revision: IntParam,
 }
 
-/// Le compteur de modifications revient à zéro après cette valeur.
+/// The change counter wraps to zero after this value.
 pub(crate) const REVISIONS: i32 = 1_000_000;
 
 pub enum Task {
     Analyze,
-    /// Recalcule la lecture après un déplacement de note.
+    /// Recomputes the playback after a note was moved.
     Render,
 }
 
 impl Default for Tessiture {
     fn default() -> Self {
         let shared = Arc::new(Shared::new());
-        // Pour mettre au point l'interface sans hôte : TESSITURE_DEMO=1 précharge une mélodie,
-        // TESSITURE_DEMO=arm arme la prise au démarrage, TESSITURE_DEMO=edit déplace des notes.
+        // To work on the interface without a host: TESSITURE_DEMO=1 preloads a melody,
+        // TESSITURE_DEMO=arm arms the take at startup, TESSITURE_DEMO=edit moves some notes.
         match std::env::var("TESSITURE_DEMO").as_deref() {
             Ok("arm") => shared.armed.store(true, Ordering::Release),
             Ok("empty") | Err(_) => {}
@@ -84,7 +84,7 @@ impl Default for Tessiture {
             }
             Ok(_) => shared.load_demo(),
         }
-        // La démo avec notes déplacées montre aussi une gamme (la mineur).
+        // The demo with moved notes also shows a scale (A minor).
         let demo_scale = match std::env::var("TESSITURE_DEMO").as_deref() {
             Ok("edit") => scale::Scale {
                 root: 9,
@@ -169,8 +169,8 @@ impl Plugin for Tessiture {
         buffer_config: &BufferConfig,
         _context: &mut impl InitContext<Self>,
     ) -> bool {
-        // Le tampon de capture et la prise analysée (qui a pu être rechargée avec le projet) sont
-        // gardés tant que la fréquence d'échantillonnage ne change pas.
+        // The capture buffer and the analysed take (which may have been reloaded with the project)
+        // are kept as long as the sample rate does not change.
         let mut current = self.shared.capture.lock();
         if current.sample_rate != buffer_config.sample_rate || current.capacity() == 0 {
             *current = Arc::new(CaptureBuffer::new(buffer_config.sample_rate, MAX_CAPTURE_SECONDS));
@@ -194,7 +194,7 @@ impl Plugin for Tessiture {
         let position = transport.pos_samples().unwrap_or(0);
         self.shared.playing.store(playing, Ordering::Relaxed);
         self.shared.play_pos.store(position, Ordering::Relaxed);
-        // Grille de tempo, pour l'afficher et y aimanter les notes décalées dans le temps.
+        // Tempo grid, to draw it and snap time-shifted notes to it.
         if let (Some(bpm), Some(beats)) = (transport.tempo, transport.pos_beats()) {
             let seconds = position as f64 / transport.sample_rate as f64;
             let bar = match (transport.time_sig_numerator, transport.time_sig_denominator) {
@@ -230,7 +230,7 @@ impl Plugin for Tessiture {
             }
         }
 
-        // La prise s'arrête avec la lecture, quand on la désarme, ou quand le tampon est plein.
+        // The take stops with playback, when it is disarmed, or when the buffer is full.
         if self.capturing && (!armed || !playing || full) {
             self.capturing = false;
             self.shared.armed.store(false, Ordering::Release);
@@ -239,8 +239,8 @@ impl Plugin for Tessiture {
             context.execute_background(Task::Analyze);
         }
 
-        // Lecture des notes déplacées. Si l'interface est justement en train de remplacer le
-        // rendu, ce bloc garde l'entrée telle quelle plutôt que d'attendre le verrou.
+        // Playback of the moved notes. If the interface happens to be replacing the rendering, this
+        // block keeps the input as it is rather than wait for the lock.
         if playing && !self.capturing && !self.shared.listen_original.load(Ordering::Relaxed) {
             if let Some(playback) = self.shared.playback.try_lock() {
                 playback.process(position, buffer.as_slice());
@@ -279,8 +279,8 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// L'état complet du plugin, tel que l'hôte l'enregistre, redonne la prise et les corrections
-    /// à une nouvelle instance.
+    /// The full plugin state, as the host saves it, gives the take and the corrections back to a
+    /// new instance.
     #[test]
     fn plugin_state_carries_the_take_to_a_new_instance() {
         let first = Tessiture::default();
@@ -301,7 +301,7 @@ mod tests {
         second.params.deserialize_fields(&state);
         let deadline = Instant::now() + Duration::from_secs(20);
         while second.shared.analysis.lock().is_none() || second.shared.analyzing.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline, "la prise n'a pas été restaurée");
+            assert!(Instant::now() < deadline, "the take was not restored");
             std::thread::sleep(Duration::from_millis(10));
         }
         let restored = second.shared.analysis.lock().clone().unwrap();
@@ -311,8 +311,8 @@ mod tests {
         assert_eq!(*second.params.language.read(), "en");
         assert_eq!(*second.params.scale.read(), d_minor);
 
-        // L'hôte active ensuite le plugin : à la même fréquence la prise reste, à une autre elle
-        // est abandonnée.
+        // The host then activates the plugin: at the same rate the take stays, at another one it is
+        // dropped.
         second.shared.drop_take_unless_at(restored.sample_rate);
         assert!(second.shared.analysis.lock().is_some());
         second.shared.drop_take_unless_at(restored.sample_rate * 2.0);

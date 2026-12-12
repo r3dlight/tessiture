@@ -1,4 +1,4 @@
-//! État partagé entre le thread audio, la tâche d'analyse et l'interface.
+//! State shared between the audio thread, the analysis task and the interface.
 
 use crate::analysis::{Analysis, Note};
 use crate::grid::Tempo;
@@ -9,11 +9,11 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Durée maximale d'une prise.
+/// Maximum length of a take.
 pub const MAX_CAPTURE_SECONDS: f32 = 300.0;
 
-/// Tampon mono préalloué. Le thread audio y écrit sans verrou ni allocation, les autres threads
-/// le relisent jusqu'à `len()`.
+/// Preallocated mono buffer. The audio thread writes to it without locking or allocating; the other
+/// threads read it back up to `len()`.
 pub struct CaptureBuffer {
     data: Box<[AtomicU32]>,
     len: AtomicUsize,
@@ -32,13 +32,13 @@ impl CaptureBuffer {
         }
     }
 
-    /// Démarre une nouvelle prise, qui remplace la précédente.
+    /// Starts a new take, which replaces the previous one.
     pub fn restart(&self, start_pos: i64) {
         self.len.store(0, Ordering::Release);
         self.start_pos.store(start_pos, Ordering::Relaxed);
     }
 
-    /// Ajoute un échantillon. Renvoie `false` quand le tampon est plein.
+    /// Appends a sample. Returns `false` when the buffer is full.
     #[inline]
     pub fn push(&self, sample: f32) -> bool {
         let len = self.len.load(Ordering::Relaxed);
@@ -56,7 +56,7 @@ impl CaptureBuffer {
         self.len.load(Ordering::Acquire)
     }
 
-    /// Nombre d'échantillons que le tampon peut contenir.
+    /// Number of samples the buffer can hold.
     pub fn capacity(&self) -> usize {
         self.data.len()
     }
@@ -73,7 +73,7 @@ impl CaptureBuffer {
         self.len() as f32 / self.sample_rate
     }
 
-    /// Valeur absolue maximale sur une plage d'échantillons déjà écrits.
+    /// Largest absolute value over a range of samples already written.
     pub fn peak(&self, from: usize, to: usize) -> f32 {
         let to = to.min(self.len());
         self.data[from.min(to)..to]
@@ -90,21 +90,21 @@ impl CaptureBuffer {
     }
 }
 
-/// Les déplacements de notes décidés par l'utilisateur.
+/// The note moves decided by the user.
 #[derive(Default)]
 pub struct Edits {
-    /// Transposition de chaque note de l'analyse, en demi-tons.
+    /// Transposition of each note of the analysis, in semitones.
     pub shifts: Vec<f32>,
-    /// Part de la dérive et du vibrato conservée pour chaque note (1 = telle quelle).
+    /// Share of the drift and of the vibrato kept for each note (1 = unchanged).
     pub drift: Vec<f32>,
     pub vibrato: Vec<f32>,
-    /// Décalage de chaque note dans le temps, en secondes.
+    /// Time offset of each note, in seconds.
     pub time: Vec<f32>,
-    /// États précédents, pour annuler.
+    /// Previous states, for undo.
     undo: Vec<Snapshot>,
 }
 
-/// État à retrouver en annulant : le découpage en notes et leurs éditions.
+/// State restored by undo: the segmentation into notes and their edits.
 #[derive(Clone, PartialEq)]
 struct Snapshot {
     notes: Vec<Note>,
@@ -114,9 +114,9 @@ struct Snapshot {
     time: Vec<f32>,
 }
 
-/// Plus petite note qu'une découpe peut laisser, en secondes.
+/// Shortest note a split may leave, in seconds.
 const MIN_PIECE_SECONDS: f32 = 0.030;
-/// Plus grand silence par-dessus lequel deux notes peuvent être fusionnées, en secondes.
+/// Longest silence across which two notes can be merged, in seconds.
 const MAX_MERGE_GAP_SECONDS: f32 = 0.150;
 
 impl Edits {
@@ -144,7 +144,7 @@ impl Edits {
         !self.undo.is_empty()
     }
 
-    /// L'édition de la note `index`.
+    /// The edit of note `index`.
     pub fn note(&self, index: usize) -> NoteEdit {
         NoteEdit {
             shift: self.shifts.get(index).copied().unwrap_or(0.0),
@@ -159,22 +159,22 @@ impl Edits {
     }
 }
 
-/// Ce que le thread audio joue à la place de l'entrée, là où des notes ont été déplacées.
+/// What the audio thread plays instead of the input, where notes were moved.
 #[derive(Default)]
 pub struct Playback {
-    /// La prise avec ses notes transposées ; vide si rien n'a bougé.
+    /// The take with its notes transposed; empty if nothing moved.
     pub wet: Vec<f32>,
-    /// Plages de `wet` (triées, disjointes) qui diffèrent de la prise.
+    /// Ranges of `wet` (sorted, disjoint) that differ from the take.
     pub ranges: Vec<(usize, usize)>,
-    /// Longueur du fondu aux bords de chaque plage.
+    /// Length of the fade at the edges of each range.
     pub fade: usize,
-    /// Position du transport au début de la prise.
+    /// Transport position at the start of the take.
     pub start_pos: i64,
 }
 
 impl Playback {
-    /// Remplace l'entrée par la version transposée dans les plages modifiées, pour un bloc qui
-    /// commence à la position `position` du transport. Ailleurs, l'entrée passe telle quelle.
+    /// Replaces the input with the transposed version inside the modified ranges, for a block that
+    /// starts at transport position `position`. Elsewhere the input passes through.
     pub fn process(&self, position: i64, channels: &mut [&mut [f32]]) {
         let block = channels.first().map_or(0, |channel| channel.len()) as i64;
         let first = position - self.start_pos;
@@ -190,7 +190,7 @@ impl Playback {
                 break;
             }
             let stop = to.min(end).min(self.wet.len());
-            // Un intervalle vide ne doit pas faire échouer la tranche, sur le thread audio.
+            // An empty range must not make the slice panic, on the audio thread.
             let span = from.max(begin).min(stop)..stop;
             for (t, &wet) in span.clone().zip(&self.wet[span]) {
                 let gain = ((t - from).min(to - t) as f32 / fade).min(1.0);
@@ -204,27 +204,27 @@ impl Playback {
 }
 
 pub struct Shared {
-    /// Le tampon courant ; il est remplacé quand l'hôte change de fréquence d'échantillonnage.
+    /// The current buffer; it is replaced when the host changes the sample rate.
     pub capture: Mutex<Arc<CaptureBuffer>>,
-    /// L'utilisateur a demandé une prise : elle démarre avec la lecture de l'hôte.
+    /// The user asked for a take: it starts with the host's playback.
     pub armed: AtomicBool,
     pub capturing: AtomicBool,
     pub analyzing: AtomicBool,
     pub analysis: Mutex<Option<Arc<Analysis>>>,
-    /// Transport de l'hôte, pour afficher la tête de lecture.
+    /// Host transport, to draw the playhead.
     pub playing: AtomicBool,
     pub play_pos: AtomicI64,
-    /// Tempo de l'hôte (zéro tant qu'il est inconnu), position en noires à l'échantillon zéro
-    /// et longueur de la mesure en noires, en bits de `f64`.
+    /// Host tempo (zero while unknown), position in quarter notes at sample zero and bar length in
+    /// quarter notes, as `f64` bits.
     tempo: AtomicU64,
     beat_anchor: AtomicU64,
     bar_beats: AtomicU64,
     pub edits: Mutex<Edits>,
-    /// Le thread audio n'y accède que par `try_lock`.
+    /// The audio thread only accesses it through `try_lock`.
     pub playback: Mutex<Playback>,
-    /// Écoute de la prise d'origine, pour comparer.
+    /// Listening to the original take, to compare.
     pub listen_original: AtomicBool,
-    /// Derniers groupes de notes transposés, avec les éditions qui les ont produits.
+    /// Last groups of notes rendered, with the edits that produced them.
     shifted: Mutex<Vec<(shift::Group, Vec<NoteEdit>, Segment)>>,
 }
 
@@ -254,14 +254,14 @@ impl Shared {
         }
     }
 
-    /// Retient la grille de tempo de l'hôte. Sans attente : peut être appelé du thread audio.
+    /// Remembers the host's tempo grid. Wait-free: may be called from the audio thread.
     pub fn set_grid(&self, grid: Tempo) {
         self.beat_anchor.store(grid.anchor.to_bits(), Ordering::Relaxed);
         self.bar_beats.store(grid.bar.to_bits(), Ordering::Relaxed);
         self.tempo.store(grid.bpm.to_bits(), Ordering::Relaxed);
     }
 
-    /// Grille de tempo de l'hôte, s'il l'a donnée.
+    /// The host's tempo grid, if it gave one.
     pub fn grid(&self) -> Option<Tempo> {
         let bpm = f64::from_bits(self.tempo.load(Ordering::Relaxed));
         let bar = f64::from_bits(self.bar_beats.load(Ordering::Relaxed));
@@ -273,10 +273,10 @@ impl Shared {
         })
     }
 
-    /// Analyse la prise courante et publie le résultat. À appeler hors du thread audio.
+    /// Analyses the current take and publishes the result. Call it off the audio thread.
     pub fn analyze_capture(&self) {
         let capture = self.capture.lock().clone();
-        // L'analyse porte sur la prise telle qu'elle sera sauvegardée (voir `persist`).
+        // The analysis runs on the take as it will be saved (see `persist`).
         let mut samples = capture.snapshot();
         persist::quantize(&mut samples);
         let result = (samples.len() as f32 > 0.1 * capture.sample_rate).then(|| {
@@ -291,12 +291,12 @@ impl Shared {
         self.analyzing.store(false, Ordering::Release);
     }
 
-    /// La prise et ses corrections, pour l'état du plugin.
+    /// The take and its corrections, for the plugin state.
     pub fn save(&self) -> SavedTake {
         let Some(analysis) = self.analysis.lock().clone() else {
             return SavedTake::default();
         };
-        // Un seul verrou pour les trois listes : elles doivent décrire le même instant.
+        // A single lock for the three lists: they must describe the same instant.
         let Snapshot {
             shifts,
             drift,
@@ -316,15 +316,14 @@ impl Shared {
         }
     }
 
-    /// Remet en place une prise sauvegardée : analyse, corrections et lecture. À appeler hors du
-    /// thread audio.
+    /// Restores a saved take: analysis, corrections and playback. Call it off the audio thread.
     pub fn restore(&self, saved: &SavedTake) {
         let samples = persist::decode(&saved.pcm).unwrap_or_default();
         let valid = !samples.is_empty() && saved.sample_rate.is_finite() && saved.sample_rate >= 8_000.0;
         let result = valid.then(|| {
             let analysis = crate::analysis::analyze(&samples, saved.sample_rate, saved.start_pos);
-            // Le découpage enregistré (que l'utilisateur a pu retoucher) remplace celui que
-            // l'analyse vient de refaire, s'il est cohérent avec la prise.
+            // The saved segmentation (which the user may have retouched) replaces the one the
+            // analysis just rebuilt, if it is consistent with the take.
             let ordered = saved.notes.windows(2).all(|pair| pair[0].1 <= pair[1].0);
             let notes: Option<Vec<Note>> = (!saved.notes.is_empty() && ordered)
                 .then(|| {
@@ -343,7 +342,7 @@ impl Shared {
         let notes = result.as_ref().map_or(0, |analysis| analysis.notes.len());
         self.reset_edits(notes);
         *self.analysis.lock() = result;
-        // Les corrections ne valent que si l'analyse a retrouvé les mêmes notes.
+        // The corrections only hold if the analysis found the same notes.
         if notes > 0 && saved.shifts.len() == notes {
             let mut edits = self.edits.lock();
             for (shift, &saved_shift) in edits.shifts.iter_mut().zip(&saved.shifts) {
@@ -351,7 +350,7 @@ impl Shared {
                     *shift = saved_shift.clamp(-MAX_SHIFT, MAX_SHIFT);
                 }
             }
-            // Absents des projets enregistrés avant l'arrivée de ces réglages.
+            // Missing from projects saved before these settings existed.
             let amounts = |saved: &[f32]| -> Option<Vec<f32>> {
                 (saved.len() == notes && saved.iter().all(|amount| amount.is_finite()))
                     .then(|| saved.iter().map(|amount| amount.clamp(0.0, 1.0)).collect())
@@ -374,8 +373,8 @@ impl Shared {
         self.analyzing.store(false, Ordering::Release);
     }
 
-    /// Oublie la prise analysée si elle n'est pas à cette fréquence d'échantillonnage : ses
-    /// positions ne correspondraient plus à celles du transport.
+    /// Drops the analysed take if it is not at this sample rate: its positions would no longer
+    /// match the transport's.
     pub fn drop_take_unless_at(&self, sample_rate: f32) {
         let mut analysis = self.analysis.lock();
         if analysis.as_ref().is_some_and(|a| a.sample_rate != sample_rate) {
@@ -385,16 +384,16 @@ impl Shared {
         }
     }
 
-    /// Repart d'une prise sans aucune note déplacée.
+    /// Starts again from a take with no note moved.
     fn reset_edits(&self, notes: usize) {
         *self.edits.lock() = Edits::untouched(notes);
         self.shifted.lock().clear();
-        // L'ancien tampon est libéré ici, hors du verrou que le thread audio essaie de prendre.
+        // The old buffer is freed here, outside the lock the audio thread tries to take.
         let previous = std::mem::take(&mut *self.playback.lock());
         drop(previous);
     }
 
-    /// Notes de la prise en cours.
+    /// Notes of the current take.
     fn notes(&self) -> Vec<Note> {
         self.analysis
             .lock()
@@ -402,7 +401,7 @@ impl Shared {
             .map_or_else(Vec::new, |analysis| analysis.notes.clone())
     }
 
-    /// Mémorise l'état des notes avant une modification, pour pouvoir l'annuler.
+    /// Remembers the state of the notes before a change, so that it can be undone.
     pub fn push_undo(&self) {
         let notes = self.notes();
         let mut edits = self.edits.lock();
@@ -412,7 +411,7 @@ impl Shared {
         }
     }
 
-    /// Oublie le dernier état mémorisé si rien n'a changé depuis.
+    /// Forgets the last remembered state if nothing changed since.
     pub fn discard_unchanged_undo(&self) {
         let notes = self.notes();
         let mut edits = self.edits.lock();
@@ -438,8 +437,8 @@ impl Shared {
         );
     }
 
-    /// Remplace le découpage en notes et les éditions qui vont avec, sans toucher à l'historique
-    /// d'annulation.
+    /// Replaces the segmentation into notes and the edits that go with it, without touching the
+    /// undo history.
     fn set_notes(
         &self,
         analysis: &Analysis,
@@ -451,7 +450,7 @@ impl Shared {
     ) {
         if notes != analysis.notes {
             *self.analysis.lock() = Some(Arc::new(analysis.with_notes(notes)));
-            // Les rangs des notes ont changé : les groupes déjà transposés ne valent plus.
+            // The note indices changed: the groups already rendered no longer apply.
             self.shifted.lock().clear();
         }
         let mut edits = self.edits.lock();
@@ -461,8 +460,8 @@ impl Shared {
         edits.time = time;
     }
 
-    /// Vrai si la note peut être coupée à cette trame : il faut un morceau assez long, et voisé,
-    /// de chaque côté.
+    /// True if the note can be split at this frame: a long enough, voiced piece is needed on each
+    /// side.
     pub fn can_split(analysis: &Analysis, note: usize, frame: usize) -> bool {
         let Some(whole) = analysis.notes.get(note) else {
             return false;
@@ -475,8 +474,8 @@ impl Shared {
             && analysis.note_over(frame, whole.end).is_some()
     }
 
-    /// Coupe une note en deux à la trame donnée. Chaque moitié garde la transposition et les
-    /// réglages de la note d'origine : le son ne change pas tant qu'on n'y touche pas.
+    /// Splits a note in two at the given frame. Each half keeps the transposition and the settings
+    /// of the original note: the sound does not change until one of them is touched.
     pub fn split_note(&self, note: usize, frame: usize) -> bool {
         let Some(analysis) = self.analysis.lock().clone() else {
             return false;
@@ -511,7 +510,7 @@ impl Shared {
         true
     }
 
-    /// Vrai si la note peut être fusionnée avec la suivante : il faut qu'elles soient proches.
+    /// True if the note can be merged with the next one: they must be close.
     pub fn can_merge(analysis: &Analysis, note: usize) -> bool {
         let (Some(first), Some(second)) = (analysis.notes.get(note), analysis.notes.get(note + 1)) else {
             return false;
@@ -520,8 +519,8 @@ impl Shared {
         second.start <= first.end + (MAX_MERGE_GAP_SECONDS * frames_per_second) as usize
     }
 
-    /// Fusionne une note avec la suivante. La note obtenue se place à la même hauteur finale
-    /// qu'avait la plus longue des deux, pour que la fusion ne la fasse pas bouger.
+    /// Merges a note with the next one. The resulting note sits at the final pitch the longer of
+    /// the two had, so that merging does not move it.
     pub fn merge_notes(&self, note: usize) -> bool {
         let Some(analysis) = self.analysis.lock().clone() else {
             return false;
@@ -550,7 +549,7 @@ impl Shared {
                 }
                 values
             };
-            // La note obtenue commence là où commençait la première.
+            // The resulting note starts where the first one started.
             let starts = edits.note(note).time;
             (
                 replace(&edits.shifts, shift),
@@ -565,7 +564,7 @@ impl Shared {
         true
     }
 
-    /// Décale une note dans le temps, en secondes (positif = plus tard).
+    /// Moves a note in time, in seconds (positive = later).
     pub fn set_time(&self, note: usize, seconds: f32) {
         if let Some(time) = self.edits.lock().time.get_mut(note) {
             *time = seconds.clamp(-MAX_TIME_SHIFT, MAX_TIME_SHIFT);
@@ -578,7 +577,7 @@ impl Shared {
         }
     }
 
-    /// Règle la part de dérive et de vibrato conservée pour une note (entre 0 et 1).
+    /// Sets the share of drift and vibrato kept for a note (between 0 and 1).
     pub fn set_shape(&self, note: usize, drift: f32, vibrato: f32) {
         let mut edits = self.edits.lock();
         if note < edits.drift.len() && note < edits.vibrato.len() {
@@ -587,7 +586,7 @@ impl Shared {
         }
     }
 
-    /// Cale chaque note sur la note de la gamme la plus proche de sa position actuelle.
+    /// Snaps each note to the note of the scale nearest to its current position.
     pub fn snap_all(&self, analysis: &Analysis, scale: Scale) {
         let mut edits = self.edits.lock();
         for (shift, note) in edits.shifts.iter_mut().zip(&analysis.notes) {
@@ -595,14 +594,13 @@ impl Shared {
         }
     }
 
-    /// Pose le début de chaque note sur la ligne de grille la plus proche. `grid` est exprimée
-    /// dans le temps de la prise, `step` est le pas de la grille en noires et `strength` la part
-    /// du chemin parcourue (1 = sur la ligne, 0,5 = à mi-chemin). Une note trop loin de toute
-    /// ligne garde son décalage.
+    /// Puts the start of each note on the nearest grid line. `grid` is expressed in take time,
+    /// `step` is the grid step in quarter notes and `strength` the share of the way travelled (1 =
+    /// on the line, 0.5 = halfway). A note too far from any line keeps its offset.
     pub fn quantize_all(&self, analysis: &Analysis, grid: Tempo, step: f64, strength: f32) {
-        // Plus petit décalage non nul. La frontière entre deux notes liées suit la seconde
-        // seulement si celle-ci est décalée : une note liée déjà en place reçoit ce décalage
-        // inaudible pour ne pas être entraînée par celle qui la précède.
+        // Smallest non-zero offset. The boundary between two tied notes follows the second one only
+        // if that one is shifted: a tied note already in place gets this inaudible offset so that
+        // the note before it does not drag it along.
         const PINNED: f32 = 0.0002;
         let mut edits = self.edits.lock();
         let mut previous_end = f32::NEG_INFINITY;
@@ -621,8 +619,7 @@ impl Shared {
         }
     }
 
-    /// Recalcule ce que joue le thread audio d'après les déplacements en cours. À appeler hors du
-    /// thread audio.
+    /// Recomputes what the audio thread plays from the current edits. Call it off the audio thread.
     pub fn render(&self) {
         let Some(analysis) = self.analysis.lock().clone() else {
             return;
@@ -635,7 +632,7 @@ impl Shared {
             return;
         }
 
-        // Seuls les groupes de notes dont une édition a changé sont recalculés.
+        // Only the groups of notes whose edits changed are rendered again.
         let plan = shift::plan(&analysis, &wanted);
         let mut shifted = self.shifted.lock();
         let mut previous = std::mem::take(&mut *shifted);
@@ -662,7 +659,7 @@ impl Shared {
             start_pos: analysis.start_pos,
         };
 
-        // Une nouvelle prise a pu arriver entre-temps : son rendu repart de zéro.
+        // A new take may have arrived meanwhile: its rendering starts from scratch.
         let still_current = self
             .analysis
             .lock()
@@ -673,7 +670,7 @@ impl Shared {
         }
     }
 
-    /// Remplace la prise par une mélodie de synthèse.
+    /// Replaces the take with a synthetic melody.
     pub fn load_demo(&self) {
         let rate = 48_000.0;
         let melody = [
@@ -700,7 +697,7 @@ impl Shared {
         self.analyze_capture();
     }
 
-    /// Oublie la prise et son analyse.
+    /// Discards the take and its analysis.
     pub fn clear(&self) {
         if !self.capturing.load(Ordering::Acquire) {
             self.capture.lock().restart(0);
@@ -721,7 +718,7 @@ mod tests {
         let buffer = Arc::new(CaptureBuffer::new(rate, 2.0));
         *shared.capture.lock() = buffer.clone();
 
-        // Le thread audio écrit par blocs, comme dans `process()`.
+        // The audio thread writes in blocks, as in `process()`.
         let samples = crate::analysis::synth_melody(rate, &[(64.0, 0.5, 0.1), (67.0, 0.5, 0.1)], 0.0);
         buffer.restart(88_200);
         for block in samples.chunks(512) {
@@ -735,7 +732,7 @@ mod tests {
         shared.analyzing.store(true, Ordering::Release);
         shared.analyze_capture();
         assert!(!shared.analyzing.load(Ordering::Acquire));
-        let analysis = shared.analysis.lock().clone().expect("la prise est analysée");
+        let analysis = shared.analysis.lock().clone().expect("the take is analysed");
         assert_eq!(analysis.start_pos, 88_200);
         assert_eq!(analysis.notes.len(), 2);
         assert!((analysis.notes[1].pitch - 67.0).abs() < 0.1);
@@ -758,7 +755,7 @@ mod tests {
         let analysis = shared.analysis.lock().clone().unwrap();
         assert_eq!(shared.edits.lock().shifts, vec![0.0, 0.0]);
 
-        // Rien de déplacé : le thread audio n'a rien à remplacer.
+        // Nothing moved: the audio thread has nothing to replace.
         shared.render();
         assert!(shared.playback.lock().ranges.is_empty());
 
@@ -777,8 +774,8 @@ mod tests {
         let (from, to) = (groups[0].from, groups[0].to);
         assert_eq!(shared.playback.lock().ranges, vec![(from, to)]);
 
-        // Lecture par blocs de 256, en partant avant le début de la prise ; l'entrée est la prise
-        // d'origine sur deux canaux.
+        // Playback in blocks of 256, starting before the take; the input is the original take on
+        // two channels.
         let mut output = vec![0.0f32; samples.len()];
         let playback = shared.playback.lock();
         let mut position = 1_000 - 300;
@@ -806,7 +803,7 @@ mod tests {
         assert!((heard.notes[0].pitch - 57.0).abs() < 0.1);
         assert!((heard.notes[1].pitch - 62.0).abs() < 0.1, "{}", heard.notes[1].pitch);
 
-        // Annuler ramène la note et vide la lecture.
+        // Undo brings the note back and empties the playback.
         shared.undo();
         shared.render();
         assert_eq!(shared.edits.lock().shifts, vec![0.0, 0.0]);
@@ -831,7 +828,7 @@ mod tests {
             "{shifts:?}"
         );
 
-        // En do majeur, le la un peu haut reste un la et le si bémol haut monte au si.
+        // In C major, the slightly sharp A stays an A and the sharp B flat goes up to B.
         let c_major = Scale {
             root: 0,
             kind: crate::scale::ScaleKind::Major,
@@ -876,7 +873,7 @@ mod tests {
         assert!(shared.playback.lock().ranges.is_empty());
     }
 
-    /// Une prise de deux notes liées (la, do) suivies d'un silence puis d'un mi.
+    /// A take of two tied notes (A, C) followed by a silence, then an E.
     fn three_notes() -> (Shared, Arc<Analysis>) {
         let shared = Shared::new();
         let rate = 48_000.0;
@@ -893,7 +890,7 @@ mod tests {
     #[test]
     fn every_note_can_be_put_on_the_grid() {
         let (shared, analysis) = three_notes();
-        // À 100 à la noire, une double croche dure 0,15 s.
+        // At 100 bpm, a sixteenth note lasts 0.15 s.
         let grid = Tempo {
             bpm: 100.0,
             anchor: 0.0,
@@ -916,13 +913,13 @@ mod tests {
 
         shared.quantize_all(&analysis, grid, 0.25, 1.0);
         for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate() {
-            // La première note commence au tout début de la prise et n'a pas la place de bouger.
+            // The first note starts at the very beginning of the take and has no room to move.
             if index > 0 {
-                assert!((heard - line).abs() < 0.001, "note {index}: {heard} au lieu de {line}");
+                assert!((heard - line).abs() < 0.001, "note {index}: {heard} instead of {line}");
             }
         }
 
-        // À mi-chemin, chaque note fait la moitié du trajet.
+        // Halfway, each note travels half the distance.
         shared.quantize_all(&analysis, grid, 0.25, 0.5);
         for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate().skip(1) {
             let start = analysis.frame_time(analysis.notes[index].start);
@@ -939,7 +936,7 @@ mod tests {
         shared.set_shape(1, 0.4, 0.6);
         shared.set_time(1, 0.02);
 
-        // Trop près d'un bord, ou hors de la note : refusé.
+        // Too close to an edge, or outside the note: refused.
         assert!(!Shared::can_split(&analysis, 1, whole.start + 2));
         assert!(!Shared::can_split(&analysis, 1, whole.end));
         assert!(!Shared::can_split(&analysis, 9, middle));
@@ -954,7 +951,7 @@ mod tests {
         assert_eq!((cut.notes[1].start, cut.notes[1].end), (whole.start, middle));
         assert_eq!((cut.notes[2].start, cut.notes[2].end), (middle, whole.end));
         assert_eq!(cut.notes[3], analysis.notes[2]);
-        // Les deux moitiés héritent des réglages de la note.
+        // Both halves inherit the settings of the note.
         let edits: Vec<NoteEdit> = (0..4).map(|index| shared.edits.lock().note(index)).collect();
         let inherited = NoteEdit {
             shift: 0.5,
@@ -966,7 +963,7 @@ mod tests {
         shared.render();
         assert!(!shared.playback.lock().ranges.is_empty());
 
-        // Chaque moitié se déplace ensuite seule.
+        // Each half then moves on its own.
         shared.set_shift(2, -1.0);
         shared.render();
 
@@ -985,12 +982,12 @@ mod tests {
         assert!(Shared::can_merge(&analysis, 0));
         assert!(
             !Shared::can_merge(&analysis, 1),
-            "un long silence sépare ces deux notes"
+            "a long silence separates these two notes"
         );
         assert!(!Shared::can_merge(&analysis, 2));
         assert!(!shared.merge_notes(1));
 
-        // La plus longue des deux, montée de 0,3 demi-ton, donne sa hauteur finale à l'ensemble.
+        // The longer of the two, raised by 0.3 semitone, gives its final pitch to the whole.
         let length = |index: usize| analysis.notes[index].end - analysis.notes[index].start;
         let longer = if length(1) > length(0) { 1 } else { 0 };
         shared.set_shift(longer, 0.3);
