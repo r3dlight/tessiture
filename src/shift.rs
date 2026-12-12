@@ -25,17 +25,38 @@ pub const MAX_TIME_SHIFT: f32 = 0.5;
 /// with it, over this duration at most.
 const CARRY_SECONDS: f32 = 0.050;
 /// Two notes closer than this are tied: they share their boundary.
-pub const TIED_SECONDS: f32 = 2.0 * CARRY_SECONDS;
+const TIED_SECONDS: f32 = 2.0 * CARRY_SECONDS;
+/// Two notes separated by a consonant are tied as well, up to this distance: the consonant then
+/// travels between them as it is, and the notes take the stretch.
+const TIED_BY_NOISE_SECONDS: f32 = 0.3;
 /// Minimum length of the zone that stretches or shrinks to absorb an offset; otherwise it is twice
 /// the offset, so that nothing is ever compressed by more than half.
 const STRETCH_SECONDS: f32 = 0.080;
 /// Minimum slope of the time map: nothing is compressed more than this.
 const MIN_SLOPE: f64 = 0.4;
+/// Where a passage is stretched or shrunk, its consonants and breaths are left out of it as long as
+/// its vowels and silences can take it all without going past these slopes: stretched noise never
+/// sounds quite like the consonant it was, while a vowel only repeats or drops a few periods. Past
+/// them, the consonants take their share.
+const SPARING_MIN_SLOPE: f64 = 0.6;
+const SPARING_MAX_SLOPE: f64 = 1.6;
+/// The zone that absorbs an offset reaches past the consonants and breaths it meets, to find vowels
+/// or silence to stretch instead, over this duration at most.
+const SPARING_REACH_SECONDS: f32 = 0.25;
+/// The level of a retuned passage is compared with the take over this many periods on each side.
+const LEVEL_PERIODS: f32 = 3.0;
+/// Largest correction of the level of a retuned passage, as a ratio, up or down.
+const MAX_LEVEL_GAIN: f32 = 4.0;
 /// Maximum transposition, in semitones.
 pub const MAX_SHIFT: f32 = 12.0;
-/// Share of the distance to its exact place that a grain recovers at each step, where the take is
-/// moved without being stretched.
-const SETTLE: f32 = 0.5;
+/// Where the take is moved without being stretched, a grain that has no pitch recovers the distance
+/// to its exact place by up to this share of the period at each step: nothing is heard of it, and
+/// the grains are in place when the note starts.
+const SETTLE: f64 = 0.25;
+/// A grain that has a pitch is not moved, since that would bend the pitch for an instant: where the
+/// take is not stretched, each grain simply takes the mark after the previous one, as long as it is
+/// closer to its place than this share of the period.
+const FOLLOW_WITHIN: f64 = 0.75;
 /// Number of periods, on each side, over which the take must be moved without stretching for the
 /// grains to settle.
 const SETTLE_PERIODS: f32 = 4.0;
@@ -162,6 +183,22 @@ pub fn note_span(analysis: &Analysis, note: &Note) -> (usize, usize) {
     ((note.start * analysis.hop).min(end), end)
 }
 
+/// True if note `index` and the next one are tied: they are close, or all that separates them is a
+/// consonant or a breath, with less than the tying distance of vowel and silence around it. Tied
+/// notes share their boundary, so a time shift lengthens one and shortens the other instead of
+/// stretching what lies between them.
+pub fn tied(analysis: &Analysis, index: usize) -> bool {
+    let (Some(note), Some(next)) = (analysis.notes.get(index), analysis.notes.get(index + 1)) else {
+        return false;
+    };
+    let seconds = |frames: usize| analysis.frame_time(frames);
+    let gap = next.start.saturating_sub(note.end);
+    let other = (note.end..next.start)
+        .filter(|&frame| !analysis.is_noise(frame))
+        .count();
+    seconds(gap) < TIED_SECONDS || (seconds(gap) < TIED_BY_NOISE_SECONDS && seconds(other) < TIED_SECONDS)
+}
+
 /// Map between the time of the take ("input") and the time after the notes are shifted ("output"),
 /// in samples. Piecewise linear, increasing, and equal to the identity wherever no note was
 /// shifted.
@@ -190,15 +227,38 @@ impl TimeMap {
             let rate = analysis.sample_rate as f64;
             let carry = CARRY_SECONDS as f64 * rate;
             let stretch = |offset: f64| (STRETCH_SECONDS as f64 * rate).max(2.0 * offset.abs());
+            // Length of the zone that absorbs an offset before or after `input`: what a plain zone
+            // would be, plus the consonants and breaths it holds, so that there is as much left to
+            // stretch once they are spared.
+            let hop = analysis.hop.max(1) as f64;
+            let zone = |input: f64, offset: f64, backwards: bool| -> f64 {
+                let wanted = stretch(offset);
+                let most = wanted + SPARING_REACH_SECONDS as f64 * rate;
+                let (mut length, mut noise) = (0.0, 0.0);
+                while length - noise < wanted && length < most {
+                    let position = if backwards {
+                        input - length - hop / 2.0
+                    } else {
+                        input + length + hop / 2.0
+                    };
+                    if position < 0.0 || position > end {
+                        break;
+                    }
+                    if analysis.is_noise((position / hop + 0.5).floor() as usize) {
+                        noise += hop;
+                    }
+                    length += hop;
+                }
+                wanted + noise
+            };
             let offset =
                 |index: usize| (edits[index].time.clamp(-MAX_TIME_SHIFT, MAX_TIME_SHIFT) as f64 * rate).round();
             let span = |index: usize| {
                 let (start, end) = note_span(analysis, &analysis.notes[index]);
                 (start as f64, end as f64)
             };
-            // Two notes closer than twice the carried duration are tied: they only have one point
-            // between them, halfway.
-            let tied = |index: usize| index + 1 < count && span(index + 1).0 - span(index).1 < 2.0 * carry;
+            // Tied notes only have one point between them, halfway.
+            let tied = |index: usize| index + 1 < count && tied(analysis, index);
             // A shifted note carries a moment before and after it, unless the gap to its neighbour
             // is too short to absorb the difference of their offsets gently: the carried moment
             // then shrinks, down to nothing, to leave the gap room to stretch.
@@ -230,7 +290,8 @@ impl TimeMap {
                         start - carry_before(index)
                     };
                     if moved != 0.0 {
-                        push(input - stretch(moved), input - stretch(moved), true, &mut points);
+                        let before = input - zone(input, moved, true);
+                        push(before, before, true, &mut points);
                     }
                     push(input, input + moved, moved == 0.0, &mut points);
                 }
@@ -257,12 +318,12 @@ impl TimeMap {
                             if next == 0.0 {
                                 next_input
                             } else {
-                                next_input - stretch(next)
+                                next_input - zone(next_input, next, true)
                             }
                         } else {
                             end
                         };
-                        let resume = input + stretch(moved);
+                        let resume = input + zone(input, moved, false);
                         if resume <= limit {
                             push(resume, resume, true, &mut points);
                         }
@@ -293,7 +354,9 @@ impl TimeMap {
                 points[index].1 = points[index].1.min(most);
             }
         }
-        Self { points }
+        Self {
+            points: spare_noise(analysis, points),
+        }
     }
 
     pub fn is_identity(&self) -> bool {
@@ -341,6 +404,59 @@ impl TimeMap {
             .map(|pair| (pair[0].0, pair[1].0))
             .collect()
     }
+}
+
+/// Inside every stretched or shrunk interval of a time map, moves the stretch away from the frames
+/// that hold a consonant or a breath, towards the vowels and the silences. The ends of the interval
+/// stay where they are.
+fn spare_noise(analysis: &Analysis, points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let hop = analysis.hop.max(1) as f64;
+    let mut spared = Vec::with_capacity(points.len());
+    spared.push(points[0]);
+    for pair in points.windows(2) {
+        let ((from, from_output), (to, to_output)) = (pair[0], pair[1]);
+        let extra = (to_output - from_output) - (to - from);
+        if extra != 0.0 {
+            // The interval, cut where it goes from noise to something else (frame `i` covers half a
+            // hop on each side of sample `i * hop`): the end of each piece and whether it is noise.
+            let mut pieces: Vec<(f64, bool)> = Vec::new();
+            let mut lengths = [0.0f64; 2];
+            let mut start = from;
+            let mut frame = (from / hop + 0.5).floor() as usize;
+            while start < to {
+                let end = ((frame as f64 + 0.5) * hop).min(to);
+                let noise = analysis.is_noise(frame);
+                if end > start {
+                    lengths[noise as usize] += end - start;
+                    match pieces.last_mut() {
+                        Some(last) if last.1 == noise => last.0 = end,
+                        _ => pieces.push((end, noise)),
+                    }
+                    start = end;
+                }
+                frame += 1;
+            }
+            let [soft, noise] = lengths;
+            if soft > 0.0 && noise > 0.0 {
+                let most = if extra < 0.0 {
+                    1.0 - SPARING_MIN_SLOPE
+                } else {
+                    SPARING_MAX_SLOPE - 1.0
+                };
+                let share = ((extra.abs() / most - soft) / noise).clamp(0.0, 1.0);
+                let total = soft + share * noise;
+                let (mut input, mut output) = (from, from_output);
+                for &(end, noise) in &pieces[..pieces.len() - 1] {
+                    let weight = if noise { share } else { 1.0 };
+                    output += (end - input) * (1.0 + extra * weight / total);
+                    input = end;
+                    spared.push((input, output));
+                }
+            }
+        }
+        spared.push((to, to_output));
+    }
+    spared
 }
 
 /// A group of notes to render in one piece.
@@ -499,7 +615,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         start: group.landing.min(to),
         len: landing_len(analysis.sample_rate).max(1),
     };
-    let source_of = |output: f32| map.inverse(output as f64) as f32;
+    let source_of = |output: f64| map.inverse(output);
     let voiced_at = |sample: usize| {
         let frame = (sample + analysis.hop / 2) / analysis.hop.max(1);
         analysis.pitch.get(frame).is_some_and(|pitch| !pitch.is_nan())
@@ -559,7 +675,7 @@ pub fn shift_segment(
     to: usize,
     ratio_at: &dyn Fn(usize) -> (f32, f32),
     period_at: &dyn Fn(usize) -> f32,
-    source_of: &dyn Fn(f32) -> f32,
+    source_of: &dyn Fn(f64) -> f64,
     voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
 ) -> Vec<f32> {
@@ -569,10 +685,13 @@ pub fn shift_segment(
     }
 }
 
-/// A grain: the two periods of the take around `centre`, laid back around `position`.
+/// A grain: the two periods of the take around `centre`, laid back around `position`. Positions
+/// are kept in double precision: in single precision they would be rounded to a quarter of a sample
+/// after 45 seconds of take at 48 kHz, and to a whole sample after three minutes, which blurs the
+/// top of the spectrum.
 struct Grain {
-    position: f32,
-    centre: f32,
+    position: f64,
+    centre: f64,
     period: f32,
 }
 
@@ -582,21 +701,34 @@ struct Grains {
     from: usize,
     to: usize,
     grains: Vec<Grain>,
-    /// For each sample, the sum of the windows of the grains that cover it.
-    weights: Vec<f32>,
-    /// For each sample, what the sum of the grains is divided by.
+    /// For each sample, what the sum of the grains is divided by; zero where no grain lands.
     scale: Vec<f32>,
+    /// For each sample, the gain that gives a retuned passage the level it had in the take.
+    gain: Vec<f32>,
+    /// For each sample, the share of the result in what is heard; the rest is the take as it was.
+    blend: Vec<f32>,
 }
 
 impl Grains {
     /// Cuts the grains out of a channel of the take and lays them back.
     fn lay(&self, samples: &[f32]) -> Vec<f32> {
+        let shifted = self.overlap(samples);
+        (0..self.to - self.from)
+            .map(|i| {
+                let dry = samples[self.from + i];
+                dry + self.blend[i] * (shifted[i] * self.gain[i] - dry)
+            })
+            .collect()
+    }
+
+    /// The grains of a channel, overlapped and added, before any gain.
+    fn overlap(&self, samples: &[f32]) -> Vec<f32> {
         let (from, to) = (self.from, self.to);
-        let at = |position: f32| -> f32 {
+        let at = |position: f64| -> f32 {
             // Interpolated read, zero outside the take.
             let floor = position.floor();
             let index = floor as isize;
-            let fraction = position - floor;
+            let fraction = (position - floor) as f32;
             let read = |i: isize| {
                 if i >= 0 && (i as usize) < samples.len() {
                     samples[i as usize]
@@ -608,28 +740,21 @@ impl Grains {
         };
         let mut sum = vec![0.0f32; to - from];
         for grain in &self.grains {
-            let first = (grain.position - grain.period).ceil().max(from as f32) as usize;
-            let last = ((grain.position + grain.period).floor() as isize).min(to as isize - 1);
+            let reach = grain.period as f64;
+            let first = (grain.position - reach).ceil().max(from as f64) as usize;
+            let last = ((grain.position + reach).floor() as isize).min(to as isize - 1);
             let mut n = first;
             while (n as isize) <= last {
-                let offset = n as f32 - grain.position;
-                let window = 0.5 * (1.0 + (std::f32::consts::PI * offset / grain.period).cos());
+                let offset = n as f64 - grain.position;
+                let window = 0.5 * (1.0 + (std::f32::consts::PI * offset as f32 / grain.period).cos());
                 sum[n - from] += window * at(grain.centre + offset);
                 n += 1;
             }
         }
-        // Where no grain lands (before the first mark), the original is recovered smoothly.
-        (0..to - from)
-            .map(|i| {
-                let blend = (self.weights[i] / 0.5).min(1.0);
-                let shifted = if self.weights[i] > 1.0e-6 {
-                    sum[i] / self.scale[i]
-                } else {
-                    0.0
-                };
-                samples[from + i] + blend * (shifted - samples[from + i])
-            })
-            .collect()
+        for (sum, &scale) in sum.iter_mut().zip(&self.scale) {
+            *sum = if scale > 0.0 { *sum / scale } else { 0.0 };
+        }
+        sum
     }
 }
 
@@ -642,7 +767,7 @@ fn place_grains(
     to: usize,
     ratio_at: &dyn Fn(usize) -> (f32, f32),
     period_at: &dyn Fn(usize) -> f32,
-    source_of: &dyn Fn(f32) -> f32,
+    source_of: &dyn Fn(f64) -> f64,
     voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
 ) -> Option<Grains> {
@@ -651,9 +776,9 @@ fn place_grains(
     if marks.len() < 2 {
         return None;
     }
-    let nearest_mark = |position: f32, mut index: usize| -> usize {
+    let nearest_mark = |position: f64, mut index: usize| -> usize {
         while index + 1 < marks.len()
-            && (marks[index + 1] as f32 - position).abs() <= (marks[index] as f32 - position).abs()
+            && (marks[index + 1] as f64 - position).abs() <= (marks[index] as f64 - position).abs()
         {
             index += 1;
         }
@@ -665,43 +790,57 @@ fn place_grains(
     // Scattered grains are unrelated to each other: they add up in power, not in amplitude.
     let mut squares = vec![0.0f32; length];
     let mut scattered = vec![0.0f32; length];
+    // How much the pitch is edited at each sample, weighted like the grains.
+    let mut retuned = vec![0.0f32; length];
     let mut random = from as u32 ^ 0x9E37_79B9;
-    let mut position = marks[0] as f32;
+    let mut position = marks[0] as f64;
     let mut nearest = 0;
-    let limit = *marks.last().unwrap() as f32;
+    // Set where the grains follow the marks one by one: how far from its place the next one may be.
+    let mut following: Option<f64> = None;
+    let limit = *marks.last().unwrap() as f64;
     while position <= limit {
         // The grain laid here is the one that was, in the take, at the matching instant: stretching
         // amounts to repeating grains, shrinking to skipping some.
         let origin = source_of(position);
-        nearest = nearest_mark(origin, nearest);
+        nearest = match following {
+            Some(reach) if nearest + 1 < marks.len() && (marks[nearest + 1] as f64 - origin).abs() < reach => {
+                nearest + 1
+            }
+            _ => nearest_mark(origin, nearest),
+        };
         let mark = marks[nearest];
         let period = period_at(mark).max(2.0);
         // How far the map is from plain playback around here: 0 where the take is only moved, 1
         // where it is clearly stretched or shrunk.
-        let advance = (source_of(position + period) - origin) / period;
+        let advance = ((source_of(position + period as f64) - origin) / period as f64) as f32;
         let warped = (SCATTER_ONSET * (1.0 - advance).abs()).min(1.0);
-        let (centre, scatter) = if voiced_at(origin.max(0.0) as usize) {
-            (mark as f32, 0.0)
+        let voiced = voiced_at(origin.max(0.0) as usize);
+        let (centre, scatter) = if voiced {
+            (mark as f64, 0.0)
         } else {
             let scatter = warped;
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let draw = (random >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
-            (origin + scatter * SCATTER_PERIODS * period * draw, scatter)
+            (origin + (scatter * SCATTER_PERIODS * period * draw) as f64, scatter)
         };
         grains.push(Grain {
             position,
             centre,
             period,
         });
-        let first = (position - period).ceil().max(from as f32) as usize;
-        let last = ((position + period).floor() as isize).min(to as isize - 1);
+        let (ratio, edited) = ratio_at(mark);
+        // A grain without a pitch is laid where it was taken: there is nothing to make up for.
+        let pitched = if voiced { edited } else { 0.0 };
+        let first = (position - period as f64).ceil().max(from as f64) as usize;
+        let last = ((position + period as f64).floor() as isize).min(to as isize - 1);
         let mut n = first;
         while (n as isize) <= last {
-            let offset = n as f32 - position;
+            let offset = (n as f64 - position) as f32;
             let window = 0.5 * (1.0 + (std::f32::consts::PI * offset / period).cos());
             weights[n - from] += window;
             squares[n - from] += window * window;
             scattered[n - from] += window * scatter;
+            retuned[n - from] += window * pitched;
             n += 1;
         }
         // The step follows the spacing the marks really have, not the detected pitch: a note that
@@ -713,51 +852,131 @@ fn place_grains(
         };
         // As soon as the pitch is edited, the step is the wanted period instead, which follows the
         // target curve exactly.
-        let (ratio, edited) = ratio_at(mark);
         let ratio = ratio.max(0.1);
         let previous = position;
-        position += spacing as f32 * (1.0 - edited) + period / ratio * edited;
-        // Where the take is only moved, the grains settle exactly where the map sends their marks:
-        // the passage then comes out sample for sample, instead of hovering between two marks and
-        // repeating or skipping a grain now and then.
+        position += (spacing as f32 * (1.0 - edited) + period / ratio * edited) as f64;
+        // Where the take is only moved, the grains settle where the map sends their marks: the
+        // passage then comes out sample for sample, instead of hovering between two marks and
+        // repeating or skipping a grain now and then. They do so in a consonant or a silence, where
+        // it cannot be heard. Inside a note they keep their distance and follow the marks one by
+        // one, which gives the same passage, at most a fraction of a period early or late.
         // This must only happen where the map has a slope of exactly one, or it would turn a slight
         // stretch into a change of pitch: the slope is measured over several periods, to the
         // sample.
-        let reach = SETTLE_PERIODS * period;
+        let reach = (SETTLE_PERIODS * period) as f64;
         let covered = source_of(position + reach) - source_of(position - reach);
-        if (covered - 2.0 * reach).abs() < 1.5 {
-            position += (mark as f32 - origin) * SETTLE * (1.0 - edited);
+        let unstretched = (covered - 2.0 * reach).abs() < 1.5;
+        following = (unstretched && voiced && edited == 0.0).then_some(FOLLOW_WITHIN * period as f64);
+        if unstretched && !voiced {
+            let most = SETTLE * period as f64;
+            position += (mark as f64 - origin).clamp(-most, most) * (1.0 - edited) as f64;
         }
         position = position.max(previous + 1.0);
         if let Some(landing) = landing {
-            if position >= landing.start as f32 {
+            if position >= landing.start as f64 {
                 // The next grain is pulled towards the place it was taken from, more and more
                 // firmly: at the end of the zone, it is exactly there.
-                let pull = ((position - landing.start as f32) / landing.len as f32).clamp(0.0, 1.0);
-                let home = marks[nearest_mark(position, nearest)] as f32;
+                let pull = ((position - landing.start as f64) / landing.len as f64).clamp(0.0, 1.0);
+                let home = marks[nearest_mark(position, nearest)] as f64;
                 position += (home - position) * pull;
                 position = position.max(previous + 1.0);
             }
         }
     }
 
+    for i in 0..length {
+        retuned[i] = if weights[i] > 1.0e-6 {
+            (retuned[i] / weights[i]).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
     let scale = (0..length)
         .map(|i| {
             if weights[i] > 1.0e-6 {
                 let scatter = scattered[i] / weights[i];
-                weights[i] * (1.0 - scatter) + squares[i].sqrt() * scatter
+                // Grains laid further apart than they were taken (a note moved down) leave dips
+                // between them. Dividing by the sum of the windows there would undo the windows and
+                // bring back the periods of the take, at its pitch: the grains are then left as
+                // they are. Where the pitch is not edited, the division is what makes the passage
+                // come out exactly.
+                let voiced = weights[i] + (weights[i].max(1.0) - weights[i]) * retuned[i];
+                voiced * (1.0 - scatter) + squares[i].sqrt() * scatter
             } else {
-                1.0
+                0.0
             }
         })
         .collect();
-    Some(Grains {
+    // Where no grain lands (before the first one, after the last one), the take is recovered
+    // smoothly. Between the grains, however far apart, only the result is heard.
+    let covered = match (grains.first(), grains.last()) {
+        (Some(first), Some(last)) => first.position..=last.position,
+        _ => 0.0..=0.0,
+    };
+    let blend = (0..length)
+        .map(|i| {
+            if covered.contains(&((from + i) as f64)) {
+                1.0
+            } else {
+                (weights[i] / 0.5).min(1.0)
+            }
+        })
+        .collect();
+    let mut grains = Grains {
         from,
         to,
         grains,
-        weights,
         scale,
-    })
+        gain: vec![1.0; length],
+        blend,
+    };
+    grains.gain = level_gain(&grains, samples, source_of, &retuned);
+    Some(grains)
+}
+
+/// Gain that gives the retuned passages the level they had in the take. Grains laid closer together
+/// or further apart do not add up to the same level: without it a voice gets quieter as it goes up.
+/// The level is compared over a few periods, around each sample and around the place of the take it
+/// comes from; passages whose pitch is not edited are left alone.
+fn level_gain(grains: &Grains, samples: &[f32], source_of: &dyn Fn(f64) -> f64, retuned: &[f32]) -> Vec<f32> {
+    let length = grains.to - grains.from;
+    let longest = grains.grains.iter().map(|grain| grain.period).fold(2.0, f32::max);
+    let half = (LEVEL_PERIODS * longest) as usize;
+    let energy = |signal: &[f32]| -> Vec<f64> {
+        let mut total = Vec::with_capacity(signal.len() + 1);
+        total.push(0.0f64);
+        for &sample in signal {
+            total.push(total.last().unwrap() + (sample as f64) * (sample as f64));
+        }
+        total
+    };
+    // Mean energy of a signal around a position, from its running total.
+    let mean = |total: &[f64], centre: usize| -> f64 {
+        let last = total.len() - 1;
+        let (first, end) = (centre.saturating_sub(half).min(last), (centre + half + 1).min(last));
+        if end > first {
+            (total[end] - total[first]) / (end - first) as f64
+        } else {
+            0.0
+        }
+    };
+    let shifted = grains.overlap(samples);
+    let (after, before) = (energy(&shifted), energy(samples));
+    (0..length)
+        .map(|i| {
+            if retuned[i] <= 0.0 {
+                return 1.0;
+            }
+            let origin = source_of((grains.from + i) as f64).round().max(0.0) as usize;
+            let (was, is) = (mean(&before, origin), mean(&after, i));
+            let gain = if was > 0.0 && is > 0.0 {
+                ((was / is).sqrt() as f32).clamp(1.0 / MAX_LEVEL_GAIN, MAX_LEVEL_GAIN)
+            } else {
+                1.0
+            };
+            1.0 + (gain - 1.0) * retuned[i]
+        })
+        .collect()
 }
 
 /// Places one mark per period, from two periods before `from` to two periods after `to`. Each mark
@@ -1449,6 +1668,10 @@ mod tests {
             let onset = after.frame_time(is.start) - analysis.frame_time(was.start);
             let release = after.frame_time(is.end) - analysis.frame_time(was.end);
             assert!((onset - seconds).abs() < 0.015, "{seconds}: start moved by {onset}");
+            // The moved note starts at its pitch, as it did.
+            for &pitch in &after.pitch[is.start + 1..is.start + 12] {
+                assert!((pitch - was.pitch).abs() < 0.1, "{seconds}: starts at {pitch}");
+            }
             assert!((release - seconds).abs() < 0.015, "{seconds}: end moved by {release}");
             for (was, is) in analysis.notes.iter().zip(&after.notes) {
                 assert!(
@@ -1465,8 +1688,8 @@ mod tests {
     }
 
     /// Two notes with a noisy consonant between them, like a sung "s".
-    fn with_consonant() -> (Vec<f32>, Analysis) {
-        let mut samples = synth_melody(SR, &[(57.0, 0.5, 0.25), (60.0, 0.5, 0.4)], 0.0);
+    fn with_consonant(seconds: f32) -> (Vec<f32>, Analysis) {
+        let mut samples = synth_melody(SR, &[(57.0, 0.5, seconds), (60.0, 0.5, 0.4)], 0.0);
         let clean = analyze(&samples, SR, 0);
         assert_eq!(clean.notes.len(), 2);
         let from = note_span(&clean, &clean.notes[0]).1 + 480;
@@ -1493,9 +1716,119 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
+    /// A voice-like note: a train of pulses, every harmonic as strong as the others.
+    fn pulses(midi: f32, seconds: f32) -> Vec<f32> {
+        let hz = midi_to_hz(midi) as f64;
+        let harmonics = (5_000.0 / hz) as usize;
+        let n = (seconds * SR) as usize;
+        let mut out: Vec<f32> = (0..n)
+            .map(|i| {
+                let phase = std::f64::consts::TAU * hz * i as f64 / SR as f64;
+                let wave: f64 = (1..=harmonics).map(|k| (k as f64 * phase).cos()).sum();
+                let fade = (i.min(n - 1 - i) as f32 / (0.02 * SR)).min(1.0);
+                0.5 * fade * wave as f32 / harmonics as f32
+            })
+            .collect();
+        out.extend(std::iter::repeat_n(0.0, (0.2 * SR) as usize));
+        out
+    }
+
+    /// A note moved by a large interval lands on the wanted pitch and keeps its level, up as well
+    /// as down. Downwards, the grains end up apart from each other: nothing of the pitch of the
+    /// take must come back between them.
+    #[test]
+    fn a_large_interval_keeps_the_pitch_and_the_level() {
+        let samples = pulses(50.0, 0.8);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 1, "{:?}", analysis.notes);
+        let (start, end) = note_span(&analysis, &analysis.notes[0]);
+        let body = start + 4_800..end - 4_800;
+        for semitones in [-12.0f32, -7.0, -3.0, 3.0, 7.0, 12.0] {
+            let edits = [NoteEdit {
+                shift: semitones,
+                ..NoteEdit::NONE
+            }];
+            let (out, after) = heard(&samples, &analysis, &edits);
+            assert_eq!(after.notes.len(), 1, "{semitones}: {:?}", after.notes);
+            let moved = after.notes[0].pitch - analysis.notes[0].pitch;
+            assert!((moved - semitones).abs() < 0.1, "{semitones}: moved by {moved}");
+            let level = rms(&out[body.clone()]) / rms(&samples[body.clone()]);
+            assert!((0.9..1.1).contains(&level), "{semitones}: level {level}");
+        }
+    }
+
+    /// Correcting the pitch of the notes leaves the consonant between them exactly as it was, even
+    /// far into a long take, where positions kept in single precision would no longer be exact.
+    #[test]
+    fn retuning_leaves_a_consonant_untouched() {
+        let (melody, _) = with_consonant(0.25);
+        let lead = (90.0 * SR) as usize;
+        let mut samples = vec![0.0f32; lead];
+        samples.extend(&melody);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 2, "{:?}", analysis.notes);
+        let edits = [
+            NoteEdit {
+                shift: -1.0,
+                ..NoteEdit::NONE
+            },
+            NoteEdit {
+                shift: 2.0,
+                ..NoteEdit::NONE
+            },
+        ];
+        let (out, after) = heard(&samples, &analysis, &edits);
+        assert!((after.notes[1].pitch - analysis.notes[1].pitch - 2.0).abs() < 0.1);
+        // Two frames away from the notes, where no grain of theirs reaches.
+        let from = note_span(&analysis, &analysis.notes[0]).1 + 1_440;
+        let to = note_span(&analysis, &analysis.notes[1]).0 - 1_440;
+        let error: Vec<f32> = (from..to).map(|t| out[t] - samples[t]).collect();
+        let relative = rms(&error) / rms(&samples[from..to]);
+        assert!(relative < 1.0e-4, "the consonant changed ({relative})");
+    }
+
+    /// Two notes with only a consonant between them are tied: when one of them moves, the consonant
+    /// goes along as it is, and it is the other note that gets longer or shorter.
+    #[test]
+    fn a_consonant_between_two_notes_is_moved_not_stretched() {
+        let (samples, analysis) = with_consonant(0.25);
+        assert!(tied(&analysis, 0));
+        let gap = (
+            note_span(&analysis, &analysis.notes[0]).1 + 960,
+            note_span(&analysis, &analysis.notes[1]).0 - 960,
+        );
+        for seconds in [0.1f32, 0.05, -0.05] {
+            let mut edits = vec![NoteEdit::NONE; 2];
+            edits[1].time = seconds;
+            let map = TimeMap::new(&analysis, &edits);
+            // The consonant keeps its length.
+            let length = map.forward(gap.1 as f64) - map.forward(gap.0 as f64);
+            assert!(
+                (length - (gap.1 - gap.0) as f64).abs() < 1.0e-6,
+                "{seconds} s: {length}"
+            );
+            // The first note takes the rest.
+            let (start, end) = note_span(&analysis, &analysis.notes[0]);
+            let note = map.forward(end as f64) - map.forward(start as f64) - (end - start) as f64;
+            assert!(
+                (note - (seconds * SR) as f64).abs() < 0.15 * (seconds.abs() * SR) as f64,
+                "{note}"
+            );
+
+            let (out, _) = heard(&samples, &analysis, &edits);
+            let (from, to) = (map.forward(gap.0 as f64) as usize, map.forward(gap.1 as f64) as usize);
+            // It comes out sample for sample, at its new place.
+            let error: Vec<f32> = (from..to).map(|t| out[t] - samples[t - from + gap.0]).collect();
+            let relative = rms(&error) / rms(&samples[gap.0..gap.1]);
+            assert!(relative < 1.0e-3, "{seconds} s: the consonant changed ({relative})");
+        }
+    }
+
     #[test]
     fn a_stretched_consonant_stays_noise() {
-        let (samples, analysis) = with_consonant();
+        // Too long a consonant for the notes to be tied: it has to take the stretch.
+        let (samples, analysis) = with_consonant(0.5);
+        assert!(!tied(&analysis, 0));
         let gap = (
             note_span(&analysis, &analysis.notes[0]).1 + 960,
             note_span(&analysis, &analysis.notes[1]).0 - 960,

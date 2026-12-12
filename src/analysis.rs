@@ -83,6 +83,16 @@ impl Analysis {
         left.iter().zip(right).map(|(l, r)| (l + r) * 0.5).collect()
     }
 
+    /// True if the frame holds a sound without a pitch (a consonant, a breath) rather than a note or
+    /// silence.
+    pub fn is_noise(&self, frame: usize) -> bool {
+        let gate = ABSOLUTE_GATE.max(self.peak_rms * RELATIVE_GATE);
+        match (self.pitch.get(frame), self.rms.get(frame)) {
+            (Some(pitch), Some(&level)) => pitch.is_nan() && level >= gate,
+            _ => false,
+        }
+    }
+
     /// The note that would cover frames `start..end`, or `None` if none of them has a pitch.
     pub fn note_over(&self, start: usize, end: usize) -> Option<Note> {
         if start >= end || end > self.pitch.len() {

@@ -155,6 +155,8 @@ Glisser une note **vers la gauche ou la droite** l'avance ou la retarde, d'une d
   s'étire ou se resserre.
 - Les notes qui se touchent partagent leurs frontières. Une note prise dans une phrase se déplace
   entière elle aussi, pendant qu'une voisine s'allonge et que l'autre raccourcit.
+- Les consonnes et les souffles ne sont pas étirés. Ils voyagent avec les notes, et ce sont les
+  voyelles et les silences qui cèdent.
 - L'infobulle indique « avancée de » ou « retardée de » tant de millisecondes.
 
 ### La grille de tempo
@@ -343,5 +345,7 @@ retours sont bienvenus.
   reçoivent la même correction. Cela convient à une voix en stéréo, pas à deux sources différentes
   à gauche et à droite.
 - La vue d'ensemble montre la forme d'onde de la prise d'origine, pas celle des notes décalées.
+- Monter une note de près d'une octave peut laisser une trace de l'octave d'origine. Jusqu'à une
+  octave vers le grave, la hauteur et le niveau tiennent.
 - Le plugin est jeune, et la qualité de la correction a surtout été mesurée sur des sons de
-  synthèse. Les retours sur de vraies voix sont les bienvenus.
+  synthèse et sur une seule voix. Les retours sur d'autres voix sont les bienvenus.

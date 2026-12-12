@@ -756,15 +756,18 @@ pub fn quantize_offsets(analysis: &Analysis, current: &[f32], grid: Tempo, step:
     // before it does not drag it along.
     const PINNED: f32 = 0.0002;
     let mut offsets = current.to_vec();
-    let mut previous: Option<(f32, f32, f32)> = None;
-    for (time, note) in offsets.iter_mut().zip(&analysis.notes) {
+    let mut previous: Option<(usize, f32)> = None;
+    for (index, (time, note)) in offsets.iter_mut().zip(&analysis.notes).enumerate() {
         let start = analysis.frame_time(note.start);
-        let end = analysis.frame_time(note.end);
-        let before = previous.filter(|&(_, previous_end, _)| start - previous_end < shift::TIED_SECONDS);
+        let before = previous.filter(|_| index > 0 && shift::tied(analysis, index - 1));
         let mut offset = (grid.nearest(start as f64, step) as f32 - start) * strength;
         if offset.abs() <= MAX_TIME_SHIFT {
-            if let Some((previous_start, _, previous_offset)) = before {
-                let slack = QUANTIZE_STRETCH * (start - previous_start);
+            if let Some((previous_start, previous_offset)) = before {
+                // The consonants keep their length: only the rest of the interval can give.
+                let supple = (previous_start..note.start)
+                    .filter(|&frame| !analysis.is_noise(frame))
+                    .count();
+                let slack = QUANTIZE_STRETCH * analysis.frame_time(supple);
                 offset = offset.clamp(previous_offset - slack, previous_offset + slack);
             }
             if offset.abs() < PINNED {
@@ -772,7 +775,7 @@ pub fn quantize_offsets(analysis: &Analysis, current: &[f32], grid: Tempo, step:
             }
             *time = offset;
         }
-        previous = Some((start, end, *time));
+        previous = Some((note.start, *time));
     }
     offsets
 }

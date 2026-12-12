@@ -190,9 +190,10 @@ sound until you move something, and both can be undone like everything else.
 a time shift, decided by its first movement, so a note never slips in time while you tune it. A note
 surrounded by silence moves whole and keeps its length. The silence around it stretches or shrinks.
 Notes that touch share their boundaries, so a note inside a phrase also moves whole. One neighbour
-gets longer and the other shorter, and no note can be squeezed below 40% of its length. The outline
-left behind shows where the note was sung, the tooltip tells by how many milliseconds it moved, and
-"Restore the original" in the right-click menu puts it back.
+gets longer and the other shorter, and no note can be squeezed below 40% of its length. Consonants
+and breaths are not stretched. They travel with the notes, and the vowels and the silences give
+instead. The outline left behind shows where the note was sung, the tooltip tells by how many
+milliseconds it moved, and "Restore the original" in the right-click menu puts it back.
 
 **Tempo grid.** Once the host has given its tempo (as soon as the plugin has processed audio), the
 ruler counts bars instead of seconds and the vertical lines follow bars, beats and their
@@ -255,8 +256,10 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   the same correction. That suits one voice recorded or processed in stereo, not two different
   sources on the left and on the right.
 - The capture buffer holds five minutes and takes about 58 MB of memory per channel at 48 kHz.
-- The quality of the transposition has only been measured on synthetic signals. It is meant for
-  small corrections, not for large intervals.
+- The transposition has been measured on synthetic signals and on two takes of one male voice, not
+  judged by ear on many voices. On those takes it holds the pitch and the level down to an octave
+  below. Towards an octave above, a few percent of the frames still come out with a trace of the
+  original octave.
 - The tempo grid assumes a constant tempo and time signature. With tempo automation the lines drift
   away from the host's.
 - The level display in the overview shows the take as recorded, not the shifted notes.
@@ -303,7 +306,8 @@ Code comments, test messages and commit messages are written in English.
 - **Transposition.** TD-PSOLA. The note is cut into two-period grains, taken at the same phase from
   one period to the next, then laid back closer together or further apart. The duration does not
   change and each grain keeps its shape, and with it its formants.
-- **Joins.** Notes less than 100 ms apart are processed in one go, so that the phase of the signal
+- **Joins.** Notes less than 100 ms apart, or with only a consonant between them, are processed in
+  one go, so that the phase of the signal
   stays continuous from one to the next. Two notes transposed separately and then crossfaded would
   click. After the last note of a group, the corrected signal returns to the pitch and phase of the
   original within 60 ms, then a 10 ms fade hands back to it. As a consequence, an unmodified note
@@ -320,6 +324,18 @@ Code comments, test messages and commit messages are written in English.
   periods really had, so it comes out sample for sample and keeps every irregularity of the voice.
   Wherever the map is the identity for long enough, groups are separated and the original is left
   untouched.
+- **Consonants.** Frames that are audible but have no pitch (consonants, breaths) are kept out of
+  the stretching. Inside every stretched interval of the map, the vowels and the silences take the
+  whole offset as long as that keeps them between 60% and 160% of their length. The zone that
+  absorbs an offset reaches past the consonants it meets, by 250 ms at most, and two notes with only
+  a consonant between them (under 300 ms) are tied, so that the notes give and the consonant travels
+  as it is. Grain positions are kept in double precision, so an unvoiced passage that is not
+  stretched comes out bit for bit, anywhere in the take.
+- **Level and large intervals.** Grains laid closer together or further apart do not add up to the
+  level of the take. The level of each retuned passage is therefore measured over a few periods and
+  brought back to what it was. When a note goes down, its grains end up apart from each other. They
+  are then left as windowed pulses, instead of being divided by the sum of the windows, which would
+  bring back the periods of the take between them.
 - **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms moving
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
   follows the resulting curve frame by frame.
@@ -403,8 +419,8 @@ Before a first release:
 - Publish the repository, then point the "README" link of the manuals to the project page and
   rebuild the HTML pages.
 - Try the plugin in several hosts, and try the VST3 build, which nobody has loaded yet.
-- Tune the detection thresholds and listen to the corrections on real vocal takes. So far the
-  quality has only been measured on synthetic signals.
+- Tune the detection thresholds and listen to the corrections on more voices. So far the quality has
+  been measured on synthetic signals and on two takes of one male voice.
 - Publish binaries, so that users do not have to compile. The CI already builds the archive, see
   [Continuous integration](#continuous-integration).
 

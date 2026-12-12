@@ -199,9 +199,10 @@ le temps pendant que vous l'accordez. Une note entourée de silence se déplace 
 durée. C'est le silence autour qui s'étire ou se resserre. Les notes qui se touchent partagent leurs
 frontières. Une note prise dans une phrase se déplace donc entière elle aussi, en allongeant une
 voisine et en raccourcissant l'autre, sans qu'aucune puisse être comprimée à moins de 40 % de sa
-durée. Le contour laissé derrière montre où la note a été chantée, l'infobulle indique de combien de
-millisecondes elle a bougé, et « Remettre comme à l'origine », dans le menu du clic droit, la
-replace.
+durée. Les consonnes et les souffles ne sont pas étirés. Ils voyagent avec les notes, et ce sont les
+voyelles et les silences qui cèdent. Le contour laissé derrière montre où la note a été chantée,
+l'infobulle indique de combien de millisecondes elle a bougé, et « Remettre comme à l'origine »,
+dans le menu du clic droit, la replace.
 
 **Grille de tempo.** Dès que l'hôte a donné son tempo (dès que le plugin a traité de l'audio), la
 règle compte les mesures au lieu des secondes et les lignes verticales suivent les mesures, les
@@ -267,8 +268,10 @@ l'hôte.
   reçoivent la même correction. Cela convient à une voix enregistrée ou traitée en stéréo, pas à
   deux sources différentes à gauche et à droite.
 - Le tampon de capture contient cinq minutes et occupe environ 58 Mo de mémoire par canal à 48 kHz.
-- La qualité de la transposition n'a été mesurée que sur des signaux de synthèse. Elle est pensée
-  pour de petites corrections, pas pour de grands intervalles.
+- La transposition a été mesurée sur des signaux de synthèse et sur deux prises d'une voix d'homme,
+  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, elle tient la hauteur et le niveau
+  jusqu'à une octave vers le grave. Vers une octave au-dessus, quelques pour cent des trames gardent
+  une trace de l'octave d'origine.
 - La grille de tempo suppose un tempo et une mesure constants. Avec une automation de tempo, les
   lignes s'écartent de celles de l'hôte.
 - Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
@@ -314,7 +317,8 @@ anglais.
 - **Transposition.** TD-PSOLA. La note est découpée en grains de deux périodes, pris à la même phase
   d'une période à l'autre, puis recollés plus serrés ou plus espacés. La durée ne change pas et
   chaque grain garde sa forme, donc ses formants.
-- **Raccords.** Les notes séparées par moins de 100 ms sont traitées d'un seul tenant, pour que la
+- **Raccords.** Les notes séparées par moins de 100 ms, ou par une simple consonne, sont traitées
+  d'un seul tenant, pour que la
   phase du signal reste continue de l'une à l'autre. Deux notes transposées séparément puis fondues
   claqueraient. Après la dernière note d'un groupe, le signal corrigé revient en 60 ms à la hauteur
   et à la phase de l'original, puis un fondu de 10 ms lui rend la main. En conséquence, une note non
@@ -333,6 +337,19 @@ anglais.
   périodes : elle ressort à l'échantillon près et garde toutes les irrégularités de la voix. Partout
   où la correspondance reste l'identité assez longtemps, les groupes sont séparés et l'original
   n'est pas touché.
+- **Consonnes.** Les trames audibles mais sans hauteur (consonnes, souffles) sont tenues à l'écart
+  de l'étirement. Dans chaque intervalle étiré de la correspondance, les voyelles et les silences
+  prennent tout le décalage tant que cela les laisse entre 60 % et 160 % de leur durée. La zone qui
+  absorbe un décalage s'allonge au-delà des consonnes qu'elle rencontre, de 250 ms au plus, et deux
+  notes que seule une consonne sépare (moins de 300 ms) sont liées, si bien que ce sont les notes
+  qui cèdent et que la consonne voyage telle quelle. Les positions des grains sont tenues en double
+  précision. Un passage sans hauteur qui n'est pas étiré ressort donc au bit près, où qu'il soit
+  dans la prise.
+- **Niveau et grands intervalles.** Des grains reposés plus serrés ou plus espacés ne redonnent pas
+  le niveau de la prise. Le niveau de chaque passage transposé est donc mesuré sur quelques périodes
+  et ramené à ce qu'il était. Quand une note descend, ses grains se retrouvent écartés les uns des
+  autres. Ils sont alors laissés tels quels, en impulsions fenêtrées, au lieu d'être divisés par la
+  somme des fenêtres, ce qui ferait réapparaître entre eux les périodes de la prise.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.
@@ -418,8 +435,8 @@ Avant une première publication :
   régénérer les pages HTML.
 - Essayer le plugin dans plusieurs hôtes, ainsi que la version VST3, que personne n'a encore
   chargée.
-- Régler les seuils de détection et écouter les corrections sur de vraies prises de voix. La qualité
-  n'a été mesurée jusqu'ici que sur des signaux de synthèse.
+- Régler les seuils de détection et écouter les corrections sur d'autres voix. La qualité n'a été
+  mesurée jusqu'ici que sur des signaux de synthèse et sur deux prises d'une voix d'homme.
 - Publier des binaires, pour éviter aux utilisateurs de compiler. La CI construit déjà l'archive,
   voir [Intégration continue](#intégration-continue).
 

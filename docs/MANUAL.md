@@ -148,6 +148,8 @@ Dragging a note **left or right** moves it earlier or later, by half a second at
   shrinks.
 - Notes that touch share their boundaries. A note inside a phrase also moves whole, and one
   neighbour gets longer while the other gets shorter.
+- Consonants and breaths are not stretched. They travel with the notes, and the vowels and the
+  silences give instead.
 - The tooltip says "earlier by" or "later by" so many milliseconds.
 
 ### The tempo grid
@@ -329,5 +331,7 @@ below follows from the formats each host accepts and still has to be checked. Re
 - The pitch of a stereo take is read from the mix of its two channels, and both channels receive
   the same correction. That suits one voice in stereo, not two different sources left and right.
 - The overview shows the waveform of the original take, not of the shifted notes.
+- Moving a note up by close to an octave can leave a trace of the original octave. Down to an
+  octave below, the pitch and the level hold.
 - The plugin is young, and the quality of the correction has mostly been measured on synthetic
-  sounds. Feedback on real voices is welcome.
+  sounds and on one voice. Feedback on other voices is welcome.
