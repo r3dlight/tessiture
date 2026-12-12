@@ -303,14 +303,17 @@ Code comments, test messages and commit messages are written in English.
   original within 60 ms, then a 10 ms fade hands back to it. As a consequence, an unmodified note
   inside a group is resynthesised too. It sounds identical but is not the same bit for bit.
 - **Time shifting.** The offsets of the notes define a piecewise-linear map between the time of the
-  take and the time heard (`TimeMap`). A moved note carries 50 ms before and after it. The offset is
-  absorbed further away, in a zone at least 80 ms long and twice the offset, where the map has a
-  slope other than 1. PSOLA then takes each output grain from the place in the take the map points
-  to, which stretches or shrinks the sound without changing its pitch. Where the take has no pitch
+  take and the time heard (`TimeMap`). A moved note carries 50 ms before and after it, or less when
+  the gap to its neighbour is too short to absorb the difference gently. The offset is absorbed
+  further away, in a zone at least 80 ms long and twice the offset, where the map has a slope other
+  than 1. PSOLA then takes each output grain from the place in the take the map points to, which
+  stretches or shrinks the sound without changing its pitch. Where the take has no pitch
   (consonants, breaths), repeating grains at regular intervals would turn the noise into a metallic
   buzz, so those grains are read straight from the take and scattered around their source when the
-  map stretches. Wherever the map is the identity for long enough, groups are separated and the
-  original is left untouched.
+  map stretches. A note that is moved without any change of pitch is laid back at the spacing its
+  periods really had, so it comes out sample for sample and keeps every irregularity of the voice.
+  Wherever the map is the identity for long enough, groups are separated and the original is left
+  untouched.
 - **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms moving
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
   follows the resulting curve frame by frame.

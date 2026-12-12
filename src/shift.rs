@@ -33,6 +33,12 @@ const STRETCH_SECONDS: f32 = 0.080;
 const MIN_SLOPE: f64 = 0.4;
 /// Maximum transposition, in semitones.
 pub const MAX_SHIFT: f32 = 12.0;
+/// Share of the distance to its exact place that a grain recovers at each step, where the take is
+/// moved without being stretched.
+const SETTLE: f32 = 0.5;
+/// Number of periods, on each side, over which the take must be moved without stretching for the
+/// grains to settle.
+const SETTLE_PERIODS: f32 = 4.0;
 /// Unvoiced grains are scattered around their source by up to this many periods, so that stretched
 /// noise does not repeat.
 const SCATTER_PERIODS: f32 = 1.5;
@@ -182,6 +188,18 @@ impl TimeMap {
             // Two notes closer than twice the carried duration are tied: they only have one point
             // between them, halfway.
             let tied = |index: usize| index + 1 < count && span(index + 1).0 - span(index).1 < 2.0 * carry;
+            // A shifted note carries a moment before and after it, unless the gap to its neighbour
+            // is too short to absorb the difference of their offsets gently: the carried moment
+            // then shrinks, down to nothing, to leave the gap room to stretch.
+            let carried = |index: usize| -> f64 {
+                let gap = span(index + 1).0 - span(index).1;
+                let (this, next) = (offset(index), offset(index + 1));
+                let room = gap - 2.0 * (next - this).abs();
+                let sides = if this != 0.0 && next != 0.0 { 2.0 } else { 1.0 };
+                (room / sides).clamp(0.0, carry)
+            };
+            let carry_before = |index: usize| if index == 0 { carry } else { carried(index - 1) };
+            let carry_after = |index: usize| if index + 1 < count { carried(index) } else { carry };
             let mut push = |input: f64, output: f64, is_fixed: bool, points: &mut Vec<(f64, f64)>| {
                 let input = input.clamp(0.0, end);
                 if input > points.last().unwrap().0 {
@@ -195,7 +213,11 @@ impl TimeMap {
                 let moved = offset(index);
                 if index == 0 || !tied(index - 1) {
                     // A note that does not move is anchored exactly at its start.
-                    let input = if moved == 0.0 { start } else { start - carry };
+                    let input = if moved == 0.0 {
+                        start
+                    } else {
+                        start - carry_before(index)
+                    };
                     if moved != 0.0 {
                         push(input - stretch(moved), input - stretch(moved), true, &mut points);
                     }
@@ -210,7 +232,7 @@ impl TimeMap {
                     let follow = if next != 0.0 { next } else { moved };
                     push(input, input + follow, follow == 0.0, &mut points);
                 } else {
-                    let input = if moved == 0.0 { stop } else { stop + carry };
+                    let input = if moved == 0.0 { stop } else { stop + carry_after(index) };
                     push(input, input + moved, moved == 0.0, &mut points);
                     if moved != 0.0 {
                         // The absorption zone must not overlap that of the next note.
@@ -219,7 +241,7 @@ impl TimeMap {
                             let next_input = if next == 0.0 {
                                 span(index + 1).0
                             } else {
-                                span(index + 1).0 - carry
+                                span(index + 1).0 - carry_before(index + 1)
                             };
                             if next == 0.0 {
                                 next_input
@@ -405,8 +427,11 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
     // For each frame of the group: the original pitch, and by how many semitones to change it.
     let mut source = vec![notes[0].pitch; frames];
     let mut change = vec![0.0f32; frames];
+    // 1 where the pitch of the take is edited, 0 where it is at most moved in time.
+    let mut retuned = vec![0.0f32; frames];
     let mut cursor = 0;
     let mut previous_change = 0.0f32;
+    let mut previous_retuned = 0.0f32;
     for (note, &edit) in notes.iter().zip(&edits[group.notes.clone()]) {
         let begin = note.start - first_frame;
         let note_source = source_curve(analysis, note);
@@ -414,6 +439,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         // Between two notes, the pitch follows what was detected and the change glides from one to
         // the other.
         let entering = note_target[0] - note_source[0];
+        let note_retuned = if edit.shift != 0.0 || edit.reshapes() { 1.0 } else { 0.0 };
         for frame in cursor..begin {
             let detected = analysis.pitch[first_frame + frame];
             source[frame] = if detected.is_nan() {
@@ -423,13 +449,16 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
             };
             let t = (frame - cursor + 1) as f32 / (begin - cursor + 1) as f32;
             change[frame] = previous_change + (entering - previous_change) * t;
+            retuned[frame] = previous_retuned + (note_retuned - previous_retuned) * t;
         }
         for (offset, (&pitch, &target)) in note_source.iter().zip(&note_target).enumerate() {
             source[begin + offset] = pitch;
             change[begin + offset] = target - pitch;
+            retuned[begin + offset] = note_retuned;
         }
         cursor = begin + note_source.len();
         previous_change = change[cursor - 1];
+        previous_retuned = note_retuned;
     }
     // After the last note, the change fades out during the return to the original.
     let landing_frames = (landing_len(analysis.sample_rate) / analysis.hop.max(1)).max(1);
@@ -438,6 +467,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         source[frame] = if detected.is_nan() { source[frame - 1] } else { detected };
         let t = (frame - cursor + 1) as f32 / landing_frames as f32;
         change[frame] = previous_change * (1.0 - t).max(0.0);
+        retuned[frame] = previous_retuned * (1.0 - t).max(0.0);
     }
 
     // Reads a curve at a given sample, interpolated between frames (frame `i` is centred on sample
@@ -451,7 +481,8 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
     let period_at = |sample: usize| analysis.sample_rate / midi_to_hz(read(&source, sample));
     let ratio_at = |sample: usize| {
         let semitones = read(&change, sample);
-        2.0f32.powf(semitones.clamp(-MAX_SHIFT - MAX_RESHAPE, MAX_SHIFT + MAX_RESHAPE) / 12.0)
+        let ratio = 2.0f32.powf(semitones.clamp(-MAX_SHIFT - MAX_RESHAPE, MAX_SHIFT + MAX_RESHAPE) / 12.0);
+        (ratio, read(&retuned, sample))
     };
     let landing = Landing {
         start: group.landing.min(to),
@@ -490,7 +521,8 @@ pub struct Landing {
 }
 
 /// Transposes `samples[from..to]`. Around a position of the take, `ratio_at` gives the wanted
-/// frequency ratio and `period_at` the original period, in samples. `source_of` tells which
+/// frequency ratio, along with how much the pitch is edited there (from 0, not at all, to 1), and
+/// `period_at` the original period, in samples. `source_of` tells which
 /// position of the take what should be heard at a given position comes from: the identity when
 /// nothing is shifted in time. `voiced_at` tells whether the take has a pitch at a position.
 ///
@@ -503,7 +535,7 @@ pub fn shift_segment(
     samples: &[f32],
     from: usize,
     to: usize,
-    ratio_at: &dyn Fn(usize) -> f32,
+    ratio_at: &dyn Fn(usize) -> (f32, f32),
     period_at: &dyn Fn(usize) -> f32,
     source_of: &dyn Fn(f32) -> f32,
     voiced_at: &dyn Fn(usize) -> bool,
@@ -553,12 +585,14 @@ pub fn shift_segment(
         nearest = nearest_mark(origin, nearest);
         let mark = marks[nearest];
         let period = period_at(mark).max(2.0);
+        // How far the map is from plain playback around here: 0 where the take is only moved, 1
+        // where it is clearly stretched or shrunk.
+        let advance = (source_of(position + period) - origin) / period;
+        let warped = (SCATTER_ONSET * (1.0 - advance).abs()).min(1.0);
         let (centre, scatter) = if voiced_at(origin.max(0.0) as usize) {
             (mark as f32, 0.0)
         } else {
-            // How far the map is from plain playback around here.
-            let advance = (source_of(position + period) - origin) / period;
-            let scatter = (SCATTER_ONSET * (1.0 - advance).abs()).min(1.0);
+            let scatter = warped;
             random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let draw = (random >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
             (origin + scatter * SCATTER_PERIODS * period * draw, scatter)
@@ -575,8 +609,31 @@ pub fn shift_segment(
             scattered[n - from] += window * scatter;
             n += 1;
         }
+        // The step follows the spacing the marks really have, not the detected pitch: a note that
+        // is only moved keeps every irregularity of the voice, and comes out as it went in.
+        let spacing = if nearest + 1 < marks.len() {
+            marks[nearest + 1] - mark
+        } else {
+            mark - marks[nearest - 1]
+        };
+        // As soon as the pitch is edited, the step is the wanted period instead, which follows the
+        // target curve exactly.
+        let (ratio, edited) = ratio_at(mark);
+        let ratio = ratio.max(0.1);
         let previous = position;
-        position += period / ratio_at(mark).max(0.1);
+        position += spacing as f32 * (1.0 - edited) + period / ratio * edited;
+        // Where the take is only moved, the grains settle exactly where the map sends their marks:
+        // the passage then comes out sample for sample, instead of hovering between two marks and
+        // repeating or skipping a grain now and then.
+        // This must only happen where the map has a slope of exactly one, or it would turn a slight
+        // stretch into a change of pitch: the slope is measured over several periods, to the
+        // sample.
+        let reach = SETTLE_PERIODS * period;
+        let covered = source_of(position + reach) - source_of(position - reach);
+        if (covered - 2.0 * reach).abs() < 1.5 {
+            position += (mark as f32 - origin) * SETTLE * (1.0 - edited);
+        }
+        position = position.max(previous + 1.0);
         if let Some(landing) = landing {
             if position >= landing.start as f32 {
                 // The next grain is pulled towards the place it was taken from, more and more
@@ -1346,6 +1403,48 @@ mod tests {
             assert!((0.7..1.4).contains(&level), "{seconds} s: level {level}");
             let buzz = buzz(&out[gap.0..to]);
             assert!(buzz < 0.25, "{seconds} s: the consonant buzzes ({buzz})");
+        }
+    }
+
+    #[test]
+    fn a_note_that_is_only_moved_is_a_copy_of_itself() {
+        // With vibrato, the detected pitch lags a little behind the voice: laying the grains at
+        // the detected period would redraw the note instead of moving it.
+        let samples = synth_melody(SR, &[(50.0, 0.5, 0.4), (53.0, 0.6, 0.4), (57.0, 0.5, 0.4)], 0.3);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 3);
+        let mut edits = vec![NoteEdit::NONE; 3];
+        edits[1].time = 0.07;
+        let (out, _) = heard(&samples, &analysis, &edits);
+        let (start, end) = note_span(&analysis, &analysis.notes[1]);
+        let moved = (0.07 * SR) as usize;
+        let error: Vec<f32> = (start..end).map(|n| out[n + moved] - samples[n]).collect();
+        let relative = rms(&error) / rms(&samples[start..end]);
+        assert!(
+            relative < 0.02,
+            "the moved note differs from the original by {relative}"
+        );
+    }
+
+    #[test]
+    fn a_short_gap_gives_up_the_carried_moment_rather_than_stretch_hard() {
+        let samples = synth_melody(SR, &[(57.0, 0.5, 0.13), (60.0, 0.5, 0.4)], 0.0);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 2);
+        let gap = note_span(&analysis, &analysis.notes[1]).0 - note_span(&analysis, &analysis.notes[0]).1;
+        assert!(gap as f32 > TIED_SECONDS * SR, "the notes must not be tied");
+        for seconds in [0.04f32, -0.04] {
+            let mut edits = vec![NoteEdit::NONE; 2];
+            edits[1].time = seconds;
+            let map = TimeMap::new(&analysis, &edits);
+            for pair in map.points.windows(2) {
+                let slope = (pair[1].1 - pair[0].1) / (pair[1].0 - pair[0].0);
+                assert!(
+                    (0.45..=1.7).contains(&slope),
+                    "{seconds} s: slope {slope} in {:?}",
+                    map.points
+                );
+            }
         }
     }
 }

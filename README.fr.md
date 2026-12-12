@@ -316,14 +316,17 @@ anglais.
   pas au bit près.
 - **Décalage dans le temps.** Les décalages des notes définissent une correspondance linéaire par
   morceaux entre le temps de la prise et le temps entendu (`TimeMap`). Une note décalée emporte 50
-  ms avant et après elle. Le décalage est absorbé plus loin, dans une zone d'au moins 80 ms et du
+  ms avant et après elle, ou moins quand l'écart avec sa voisine est trop court pour absorber la
+  différence en douceur. Le décalage est absorbé plus loin, dans une zone d'au moins 80 ms et du
   double du décalage, où la pente de la correspondance n'est plus 1. PSOLA prend alors chaque grain
   de sortie à l'endroit de la prise que désigne la correspondance, ce qui étire ou resserre le son
   sans changer sa hauteur. Là où la prise n'a pas de hauteur (consonnes, souffles), répéter des
   grains à intervalle régulier transformerait le bruit en bourdonnement métallique. Ces grains sont
   donc lus directement dans la prise et dispersés autour de leur source quand la correspondance
-  étire. Partout où la correspondance reste l'identité assez longtemps, les groupes sont séparés et
-  l'original n'est pas touché.
+  étire. Une note déplacée sans changement de hauteur est reposée à l'espacement réel de ses
+  périodes : elle ressort à l'échantillon près et garde toutes les irrégularités de la voix. Partout
+  où la correspondance reste l'identité assez longtemps, les groupes sont séparés et l'original
+  n'est pas touché.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.
