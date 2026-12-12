@@ -319,8 +319,11 @@ anglais.
   ms avant et après elle. Le décalage est absorbé plus loin, dans une zone d'au moins 80 ms et du
   double du décalage, où la pente de la correspondance n'est plus 1. PSOLA prend alors chaque grain
   de sortie à l'endroit de la prise que désigne la correspondance, ce qui étire ou resserre le son
-  sans changer sa hauteur. Partout où la correspondance reste l'identité assez longtemps, les
-  groupes sont séparés et l'original n'est pas touché.
+  sans changer sa hauteur. Là où la prise n'a pas de hauteur (consonnes, souffles), répéter des
+  grains à intervalle régulier transformerait le bruit en bourdonnement métallique. Ces grains sont
+  donc lus directement dans la prise et dispersés autour de leur source quand la correspondance
+  étire. Partout où la correspondance reste l'identité assez longtemps, les groupes sont séparés et
+  l'original n'est pas touché.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.

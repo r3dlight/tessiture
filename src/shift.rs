@@ -33,6 +33,12 @@ const STRETCH_SECONDS: f32 = 0.080;
 const MIN_SLOPE: f64 = 0.4;
 /// Maximum transposition, in semitones.
 pub const MAX_SHIFT: f32 = 12.0;
+/// Unvoiced grains are scattered around their source by up to this many periods, so that stretched
+/// noise does not repeat.
+const SCATTER_PERIODS: f32 = 1.5;
+/// The scattering is complete once the time map departs from plain playback by one part in this
+/// many.
+const SCATTER_ONSET: f32 = 4.0;
 /// The drift of a note is the moving average of its curve over this duration; what oscillates
 /// faster is its vibrato.
 const DRIFT_WINDOW_SECONDS: f32 = 0.25;
@@ -452,6 +458,10 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         len: landing_len(analysis.sample_rate).max(1),
     };
     let source_of = |output: f32| map.inverse(output as f64) as f32;
+    let voiced_at = |sample: usize| {
+        let frame = (sample + analysis.hop / 2) / analysis.hop.max(1);
+        analysis.pitch.get(frame).is_some_and(|pitch| !pitch.is_nan())
+    };
     Segment {
         start: from,
         samples: shift_segment(
@@ -461,6 +471,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
             &ratio_at,
             &period_at,
             &source_of,
+            &voiced_at,
             Some(landing),
         ),
     }
@@ -481,7 +492,13 @@ pub struct Landing {
 /// Transposes `samples[from..to]`. Around a position of the take, `ratio_at` gives the wanted
 /// frequency ratio and `period_at` the original period, in samples. `source_of` tells which
 /// position of the take what should be heard at a given position comes from: the identity when
-/// nothing is shifted in time.
+/// nothing is shifted in time. `voiced_at` tells whether the take has a pitch at a position.
+///
+/// Voiced grains are taken on the pitch marks, so that repeating or skipping one keeps the phase.
+/// Where the take has no pitch (consonants, breaths), repeating a grain at regular intervals would
+/// turn the noise into a buzz: those grains are read straight from the place the time map points
+/// to, and scattered around it when the map stretches or shrinks.
+#[allow(clippy::too_many_arguments)]
 pub fn shift_segment(
     samples: &[f32],
     from: usize,
@@ -489,6 +506,7 @@ pub fn shift_segment(
     ratio_at: &dyn Fn(usize) -> f32,
     period_at: &dyn Fn(usize) -> f32,
     source_of: &dyn Fn(f32) -> f32,
+    voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
 ) -> Vec<f32> {
     let length = to - from;
@@ -521,23 +539,40 @@ pub fn shift_segment(
 
     let mut sum = vec![0.0f32; length];
     let mut weights = vec![0.0f32; length];
+    // Scattered grains are unrelated to each other: they add up in power, not in amplitude.
+    let mut squares = vec![0.0f32; length];
+    let mut scattered = vec![0.0f32; length];
+    let mut random = from as u32 ^ 0x9E37_79B9;
     let mut position = marks[0] as f32;
     let mut nearest = 0;
     let limit = *marks.last().unwrap() as f32;
     while position <= limit {
         // The grain laid here is the one that was, in the take, at the matching instant: stretching
         // amounts to repeating grains, shrinking to skipping some.
-        nearest = nearest_mark(source_of(position), nearest);
+        let origin = source_of(position);
+        nearest = nearest_mark(origin, nearest);
         let mark = marks[nearest];
         let period = period_at(mark).max(2.0);
+        let (centre, scatter) = if voiced_at(origin.max(0.0) as usize) {
+            (mark as f32, 0.0)
+        } else {
+            // How far the map is from plain playback around here.
+            let advance = (source_of(position + period) - origin) / period;
+            let scatter = (SCATTER_ONSET * (1.0 - advance).abs()).min(1.0);
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let draw = (random >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            (origin + scatter * SCATTER_PERIODS * period * draw, scatter)
+        };
         let first = (position - period).ceil().max(from as f32) as usize;
         let last = ((position + period).floor() as isize).min(to as isize - 1);
         let mut n = first;
         while (n as isize) <= last {
             let offset = n as f32 - position;
             let window = 0.5 * (1.0 + (std::f32::consts::PI * offset / period).cos());
-            sum[n - from] += window * at(mark as f32 + offset);
+            sum[n - from] += window * at(centre + offset);
             weights[n - from] += window;
+            squares[n - from] += window * window;
+            scattered[n - from] += window * scatter;
             n += 1;
         }
         let previous = position;
@@ -558,7 +593,12 @@ pub fn shift_segment(
     (0..length)
         .map(|i| {
             let blend = (weights[i] / 0.5).min(1.0);
-            let shifted = if weights[i] > 1.0e-6 { sum[i] / weights[i] } else { 0.0 };
+            let shifted = if weights[i] > 1.0e-6 {
+                let scatter = scattered[i] / weights[i];
+                sum[i] / (weights[i] * (1.0 - scatter) + squares[i].sqrt() * scatter)
+            } else {
+                0.0
+            };
             samples[from + i] + blend * (shifted - samples[from + i])
         })
         .collect()
@@ -1256,6 +1296,56 @@ mod tests {
             // The ends of the phrase do not move.
             assert!(after.notes[0].start.abs_diff(analysis.notes[0].start) <= 1, "{seconds}");
             assert!(after.notes[2].end.abs_diff(analysis.notes[2].end) <= 1, "{seconds}");
+        }
+    }
+
+    /// Two notes with a noisy consonant between them, like a sung "s".
+    fn with_consonant() -> (Vec<f32>, Analysis) {
+        let mut samples = synth_melody(SR, &[(57.0, 0.5, 0.25), (60.0, 0.5, 0.4)], 0.0);
+        let clean = analyze(&samples, SR, 0);
+        assert_eq!(clean.notes.len(), 2);
+        let from = note_span(&clean, &clean.notes[0]).1 + 480;
+        let to = note_span(&clean, &clean.notes[1]).0 - 480;
+        let mut state = 12345u32;
+        for sample in &mut samples[from..to] {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *sample += 0.1 * ((state >> 8) as f32 / (1u32 << 23) as f32 - 1.0);
+        }
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 2, "{:?}", analysis.notes);
+        (samples, analysis)
+    }
+
+    /// Strongest self-similarity of a signal at the lags of a sung pitch: close to zero for noise,
+    /// close to one for a tone or for noise that repeats.
+    fn buzz(signal: &[f32]) -> f32 {
+        let energy: f32 = signal.iter().map(|x| x * x).sum();
+        (60..700)
+            .map(|lag| {
+                let dot: f32 = signal.iter().zip(&signal[lag..]).map(|(a, b)| a * b).sum();
+                dot / energy
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_stretched_consonant_stays_noise() {
+        let (samples, analysis) = with_consonant();
+        let gap = (
+            note_span(&analysis, &analysis.notes[0]).1 + 960,
+            note_span(&analysis, &analysis.notes[1]).0 - 960,
+        );
+        assert!(buzz(&samples[gap.0..gap.1]) < 0.15);
+        for seconds in [0.1f32, 0.05, -0.05] {
+            let mut edits = vec![NoteEdit::NONE; 2];
+            edits[1].time = seconds;
+            let (out, _) = heard(&samples, &analysis, &edits);
+            let moved = (seconds * SR) as isize;
+            let to = (gap.1 as isize + moved) as usize;
+            let level = rms(&out[gap.0..to]) / rms(&samples[gap.0..gap.1]);
+            assert!((0.7..1.4).contains(&level), "{seconds} s: level {level}");
+            let buzz = buzz(&out[gap.0..to]);
+            assert!(buzz < 0.25, "{seconds} s: the consonant buzzes ({buzz})");
         }
     }
 }
