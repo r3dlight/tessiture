@@ -193,6 +193,9 @@ struct State {
     selected: Option<usize>,
     /// A drift or vibrato adjustment is in progress and waits to be rendered.
     shaping: bool,
+    /// How far "Correct all" and "Quantize" go, in percent.
+    snap_strength: f32,
+    quantize_strength: f32,
     /// Note and frame targeted by the last right-click, for the menu.
     menu: Option<(usize, usize)>,
     /// Counter whose only role is to tell the host that the project changed.
@@ -281,6 +284,8 @@ pub fn create(
             drag: None,
             selected: None,
             shaping: false,
+            snap_strength: 100.0,
+            quantize_strength: 100.0,
             menu: None,
             revision: params,
             changed: std::sync::atomic::AtomicBool::new(false),
@@ -551,6 +556,19 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
     });
 }
 
+/// Small percentage field next to a global correction: how far the correction goes.
+fn strength(ui: &mut egui::Ui, percent: &mut f32, enabled: bool, tip: &str) {
+    ui.add_enabled(
+        enabled,
+        egui::DragValue::new(percent)
+            .range(10.0..=100.0)
+            .speed(0.5)
+            .fixed_decimals(0)
+            .suffix(" %"),
+    )
+    .on_hover_text(tip);
+}
+
 /// Second bar: the scale, the global corrections, and the shape (drift, vibrato) of the selected
 /// note or, with no selection, of every note.
 fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
@@ -568,8 +586,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             ui.label(RichText::new(label).size(12.5).color(TEXT_DIM));
         };
 
-        // Scale.
-        caption(ui, text.scale);
+        // Scale. No caption: the two lists speak for themselves, and the bar is full.
         let mut scale = *state.scale.read();
         let chosen = scale;
         egui::ComboBox::from_id_salt("root")
@@ -603,11 +620,12 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         {
             if let Some(analysis) = analysis {
                 shared.push_undo();
-                shared.snap_all(analysis, scale);
+                shared.snap_all(analysis, scale, state.snap_strength / 100.0);
                 shared.discard_unchanged_undo();
                 state.render();
             }
         }
+        strength(ui, &mut state.snap_strength, editable, text.strength_tip);
 
         // The counterpart for timing: put everything on the displayed grid.
         let grid = analysis.and_then(|analysis| state.grid(analysis));
@@ -625,17 +643,19 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         if quantize.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
             if let (Some(analysis), Some(grid)) = (analysis, grid) {
                 let per_second = ((ui.ctx().screen_rect().width() - GUTTER) / state.view.t_span) as f64;
-                let strength = if ui.input(|input| input.modifiers.alt) {
-                    0.5
-                } else {
-                    1.0
-                };
+                let step = grid.step(per_second, GRID_SPACING);
                 shared.push_undo();
-                shared.quantize_all(analysis, grid, grid.step(per_second, GRID_SPACING), strength);
+                shared.quantize_all(analysis, grid, step, state.quantize_strength / 100.0);
                 shared.discard_unchanged_undo();
                 state.render();
             }
         }
+        strength(
+            ui,
+            &mut state.quantize_strength,
+            editable && grid.is_some(),
+            text.strength_tip,
+        );
 
         // Shape of the notes.
         ui.add_space(2.0);
@@ -666,7 +686,7 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
                 .color(if editable { TEXT } else { TEXT_DIM }),
         );
         ui.add_enabled_ui(editable, |ui| {
-            ui.spacing_mut().slider_width = 54.0;
+            ui.spacing_mut().slider_width = 40.0;
             caption(ui, text.drift);
             ui.add(
                 egui::Slider::new(&mut drift, 0.0..=100.0)

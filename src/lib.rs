@@ -73,7 +73,7 @@ impl Default for Tessiture {
                 });
                 let analysis = shared.analysis.lock().clone();
                 if let Some(analysis) = analysis {
-                    shared.snap_all(&analysis, scale::Scale::default());
+                    shared.snap_all(&analysis, scale::Scale::default(), 1.0);
                     shared.set_shape(12, 0.0, 0.0);
                     shared.set_shift(2, 3.0);
                     shared.set_shift(7, -2.0);
@@ -286,7 +286,7 @@ mod tests {
         let first = Tessiture::default();
         first.shared.load_demo();
         let analysis = first.shared.analysis.lock().clone().unwrap();
-        first.shared.snap_all(&analysis, scale::Scale::default());
+        first.shared.snap_all(&analysis, scale::Scale::default(), 1.0);
         first.shared.set_shift(3, -1.0);
         *first.params.language.write() = "en".to_owned();
         let d_minor = scale::Scale {

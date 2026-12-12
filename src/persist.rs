@@ -127,7 +127,7 @@ mod tests {
         original.analyze_capture();
         let analysis = original.analysis.lock().clone().unwrap();
         assert_eq!(analysis.notes.len(), 4);
-        original.snap_all(&analysis, crate::scale::Scale::default());
+        original.snap_all(&analysis, crate::scale::Scale::default(), 1.0);
         original.set_shift(1, 2.0);
         original.set_shape(2, 0.25, 0.5);
         original.set_time(3, -0.04);

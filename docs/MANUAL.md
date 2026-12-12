@@ -38,7 +38,8 @@ This manual covers how to use the plugin. To build and install it, see the
 1. Put Tessiture on the vocal track and open its window.
 2. Click **Capture**, then start playback over the passage to correct.
 3. Stop playback. The notes appear, coloured by how in tune they are.
-4. Choose the **Scale** of the song, then click **Correct all**, or drag the notes one by one.
+4. Choose the scale of the song in the two lists on the left, then click **Correct all**, or drag
+   the notes one by one.
 5. Play the same passage again to hear the corrected version.
 6. Save the project. The take and the corrections are stored with it.
 
@@ -49,8 +50,8 @@ From top to bottom:
 - **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, the state of the take (number of
   notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
-- **Edit bar.** The **Scale** (root and type), **Correct all** for pitch, **Quantize** for timing,
-  and the **Drift** and **Vibrato** sliders.
+- **Edit bar.** The scale (two lists, root and type), **Correct all** for pitch, **Quantize** for
+  timing, each with its strength in percent, and the **Drift** and **Vibrato** sliders.
 - **Piano roll.** The keyboard on the left, the time ruler at the top, the notes in the middle.
 - **Overview.** The whole take in miniature. The frame shows the visible part.
 - **Help bar.** The colour legend on the left, and on the right the pointer position or a reminder
@@ -99,14 +100,20 @@ Note names follow Bitwig's convention, where middle C is **C3**.
 
 ### Choosing the scale
 
-The two **Scale** lists in the edit bar set the root and the type of scale: chromatic, major, minor,
-harmonic minor, major or minor pentatonic. The notes of the scale are lighter in the grid, and every
-automatic correction aims at those notes. With **Chromatic**, every semitone is allowed.
+The two lists on the left of the edit bar set the root and the type of scale: chromatic, major,
+minor, harmonic minor, major or minor pentatonic. The notes of the scale are lighter in the grid,
+and every automatic correction aims at those notes. With **Chromatic**, every semitone is allowed.
 
 ### Correcting everything at once
 
 **Correct all** snaps every note to the nearest note of the scale. It is a good starting point.
 Listen afterwards and fix by hand the notes that did not land where they should.
+
+The percentage next to the button sets how far the correction goes. At 100% each note lands exactly
+on the note of the scale. At 50% it goes halfway, which leaves some of the singer's intonation and
+often sounds more natural. Drag the number to change it, or double-click it to type a value. Each
+click starts from where the notes are now, so clicking twice at 50% brings them three quarters of
+the way.
 
 ### Correcting note by note
 
@@ -160,8 +167,9 @@ blue.
 **Quantize** puts the start of every note on the nearest line of the grid currently displayed.
 Choose the zoom first, since it sets how fine the grid is.
 
-- **Alt + click** moves each note only halfway to its line. The timing gets tighter but stays human,
-  which is often the better choice on a voice.
+- The percentage next to the button sets how far the notes go. At 100% each start lands on its line.
+  At 50% it goes halfway, so the timing gets tighter but stays human, which is often the better
+  choice on a voice.
 - A note more than half a second away from any line is left where it is.
 - Inside a phrase sung in one breath, a note never gains or loses more than a fifth of its length. A
   short passing note therefore follows its neighbours instead of jumping to a line of its own, which

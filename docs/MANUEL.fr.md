@@ -39,8 +39,8 @@ Ce manuel décrit l'utilisation du plugin. Pour le compiler et l'installer, voye
 1. Posez Tessiture sur la piste de voix et ouvrez sa fenêtre.
 2. Cliquez sur **Capturer**, puis lancez la lecture sur le passage à corriger.
 3. Arrêtez la lecture. Les notes apparaissent, colorées selon leur justesse.
-4. Choisissez la **Gamme** du morceau, puis cliquez sur **Tout corriger**, ou glissez les notes une
-   à une.
+4. Choisissez la gamme du morceau dans les deux listes de gauche, puis cliquez sur **Tout
+   corriger**, ou glissez les notes une à une.
 5. Relancez la lecture au même endroit pour entendre la version corrigée.
 6. Sauvegardez le projet. La prise et les corrections sont enregistrées avec lui.
 
@@ -51,8 +51,9 @@ De haut en bas :
 - **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Original**, l'état de la prise
   (nombre de notes, durée), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
   langue (**FR** / **EN**).
-- **Barre d'édition.** La **Gamme** (tonique et type), **Tout corriger** pour la hauteur, **Tout
-  caler** pour le rythme, et les curseurs **Dérive** et **Vibrato**.
+- **Barre d'édition.** La gamme (deux listes, tonique et type), **Tout corriger** pour la hauteur,
+  **Tout caler** pour le rythme, chacun avec sa force en pourcentage, et les curseurs **Dérive** et
+  **Vibrato**.
 - **Piano-roll.** Le clavier à gauche, la règle du temps en haut, les notes au milieu.
 - **Vue d'ensemble.** Toute la prise en miniature. Le cadre montre la partie visible.
 - **Barre d'aide.** La légende des couleurs à gauche et, à droite, la position du pointeur ou le
@@ -103,15 +104,21 @@ Les noms de notes sont en notation anglo-saxonne (C = do, D = ré, E = mi, F = f
 
 ### Choisir la gamme
 
-Les deux listes **Gamme** de la barre d'édition donnent la tonique et le type de gamme :
-chromatique, majeure, mineure, mineure harmonique, pentatonique majeure ou mineure. Les notes de la
-gamme sont éclaircies dans la grille, et toutes les corrections automatiques visent ces notes-là. En
+Les deux listes à gauche de la barre d'édition donnent la tonique et le type de gamme : chromatique,
+majeure, mineure, mineure harmonique, pentatonique majeure ou mineure. Les notes de la gamme sont
+éclaircies dans la grille, et toutes les corrections automatiques visent ces notes-là. En
 **Chromatique**, tous les demi-tons sont permis.
 
 ### Corriger d'un coup
 
 **Tout corriger** cale chaque note sur la note de la gamme la plus proche. C'est un bon point de
 départ. Écoutez ensuite et reprenez à la main les notes qui ne sont pas tombées où il fallait.
+
+Le pourcentage à côté du bouton règle jusqu'où va la correction. À 100 %, chaque note se pose
+exactement sur la note de la gamme. À 50 %, elle fait la moitié du chemin, ce qui garde une part de
+l'intonation du chanteur et sonne souvent plus naturel. Glissez le nombre pour le changer, ou
+double-cliquez dessus pour saisir une valeur. Chaque clic part de la position actuelle des notes :
+deux clics à 50 % les amènent aux trois quarts du chemin.
 
 ### Corriger note par note
 
@@ -166,8 +173,9 @@ ligne sur laquelle la note est posée s'allume en bleu.
 **Tout caler** pose le début de chaque note sur la ligne la plus proche de la grille affichée.
 Choisissez d'abord le zoom, puisque c'est lui qui fixe la finesse de la grille.
 
-- **Alt + clic** ne déplace chaque note qu'à mi-chemin de sa ligne. Le rythme se resserre mais reste
-  humain, ce qui est souvent le meilleur choix sur une voix.
+- Le pourcentage à côté du bouton règle jusqu'où vont les notes. À 100 %, chaque début se pose sur
+  sa ligne. À 50 %, il fait la moitié du chemin : le rythme se resserre mais reste humain, ce qui
+  est souvent le meilleur choix sur une voix.
 - Une note à plus d'une demi-seconde de toute ligne reste où elle est.
 - Dans une phrase chantée d'un seul souffle, une note ne gagne ni ne perd jamais plus d'un cinquième
   de sa durée. Une courte note de passage suit donc ses voisines au lieu de sauter sur sa propre

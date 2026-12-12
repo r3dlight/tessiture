@@ -167,15 +167,15 @@ l'apparence se règle dans `docs/manual.css`).
 | Alt + glisser vers la gauche ou la droite | La placer librement, sans aimantation sur la grille |
 | Double-clic sur une note | La caler sur la note de la gamme la plus proche |
 | Clic droit sur une note | Ouvrir son menu (couper, fusionner, caler, remettre comme à l'origine) |
-| **Tout corriger** | Caler toutes les notes sur la note de la gamme la plus proche |
-| **Tout caler** | Poser le début de chaque note sur la ligne la plus proche de la grille de tempo. Alt + clic ne fait que la moitié du chemin |
+| **Tout corriger** | Caler toutes les notes sur la note de la gamme la plus proche, dans la mesure fixée par le pourcentage voisin |
+| **Tout caler** | Poser le début de chaque note sur la ligne la plus proche de la grille de tempo, dans la mesure fixée par le pourcentage voisin |
 | **Annuler** | Revenir sur la dernière modification |
 | **Original** | Écouter la prise sans les corrections, pour comparer |
 
-**Gamme.** Les deux listes de la deuxième barre choisissent la tonique et la gamme. Les notes de la
-gamme sont éclaircies dans la grille, et tout calage (glisser, double-clic, « Tout corriger ») vise
-ces notes-là. En « Chromatique », toutes les notes sont permises. Les noms de notes sont en notation
-anglo-saxonne (C = do).
+**Gamme.** Les deux listes à gauche de la deuxième barre choisissent la tonique et la gamme. Les
+notes de la gamme sont éclaircies dans la grille, et tout calage (glisser, double-clic, « Tout
+corriger ») vise ces notes-là. En « Chromatique », toutes les notes sont permises. Les noms de notes
+sont en notation anglo-saxonne (C = do).
 
 **Dérive et vibrato.** Les deux curseurs dosent ce qui est conservé de la forme d'une note. À 100 %
 elle reste telle qu'elle a été chantée, et à 0 % la dérive lente (une note qui monte ou descend peu
@@ -206,11 +206,11 @@ temps et leurs divisions, jusqu'à la double croche quand on zoome. Pendant qu'o
 côté, son début se pose sur la ligne la plus proche, ou revient là où il a été chanté si c'est plus
 près, et la ligne sur laquelle il est posé s'allume. Zoomez pour une grille plus fine, ou tenez Alt
 pour placer la note librement. **Tout caler** fait de même pour toutes les notes d'un coup, sur la
-grille affichée. Avec Alt + clic, chaque note ne fait que la moitié du chemin, ce qui resserre le
-rythme en gardant du naturel. Dans une phrase chantée d'un seul souffle, aucune note ne gagne ni ne
-perd plus d'un cinquième de sa durée, si bien qu'une courte note de passage suit ses voisines au
-lieu d'être écrasée ou étirée. La grille suppose un tempo et une mesure constants sur la durée de la
-prise.
+grille affichée. Avec le pourcentage voisin du bouton à 50 %, chaque note ne fait que la moitié du
+chemin, ce qui resserre le rythme en gardant du naturel. Dans une phrase chantée d'un seul souffle,
+aucune note ne gagne ni ne perd plus d'un cinquième de sa durée, si bien qu'une courte note de
+passage suit ses voisines au lieu d'être écrasée ou étirée. La grille suppose un tempo et une mesure
+constants sur la durée de la prise.
 
 Une note déplacée laisse son contour à sa place d'origine. Pour entendre le résultat, relancez la
 lecture sur le même passage. Tessiture remplace l'entrée par la version corrigée à l'endroit des

@@ -162,14 +162,14 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 | Alt + drag left or right | Move it freely, without snapping to the grid |
 | Double-click a note | Snap it to the nearest note of the scale |
 | Right-click a note | Open its menu (split, merge, snap, restore the original) |
-| **Correct all** | Snap every note to the nearest note of the scale |
-| **Quantize** | Put the start of every note on the nearest line of the tempo grid. Alt + click goes only halfway |
+| **Correct all** | Snap every note to the nearest note of the scale, as far as the percentage next to it says |
+| **Quantize** | Put the start of every note on the nearest line of the tempo grid, as far as the percentage next to it says |
 | **Undo** | Revert the last change |
 | **Original** | Listen to the take without the corrections, to compare |
 
-**Scale.** The two lists in the second bar choose the root and the scale. The notes of the scale are
-lighter in the grid, and every snap (drag, double-click, "Correct all") aims at those notes. With
-"Chromatic", every note is allowed.
+**Scale.** The two lists on the left of the second bar choose the root and the scale. The notes of
+the scale are lighter in the grid, and every snap (drag, double-click, "Correct all") aims at those
+notes. With "Chromatic", every note is allowed.
 
 **Drift and vibrato.** The two sliders set how much of a note's shape is kept. At 100% it stays as
 it was sung, and at 0% the slow drift (a note that gradually rises or falls) or the vibrato
@@ -196,11 +196,11 @@ ruler counts bars instead of seconds and the vertical lines follow bars, beats a
 subdivisions, down to the sixteenth note when you zoom in. While you drag a note sideways, its start
 lands on the nearest line, or back where it was sung if that is closer, and the line it sits on
 lights up. Zoom in for a finer grid, or hold Alt to place the note freely. **Quantize** does this
-for every note at once, on the grid currently displayed. With Alt + click, each note only goes
-halfway, which tightens the timing without making it mechanical. Inside a phrase sung in one breath,
-no note gains or loses more than a fifth of its length, so a short passing note follows its
-neighbours instead of being crushed or drawn out. The grid assumes a constant tempo and time
-signature over the take.
+for every note at once, on the grid currently displayed. With the percentage next to the button at
+50%, each note only goes halfway, which tightens the timing without making it mechanical. Inside a
+phrase sung in one breath, no note gains or loses more than a fifth of its length, so a short
+passing note follows its neighbours instead of being crushed or drawn out. The grid assumes a
+constant tempo and time signature over the take.
 
 A moved note leaves its outline at its original place. To hear the result, play the same passage
 again. Tessiture replaces the input with the corrected version where notes were moved, so the track

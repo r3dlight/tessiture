@@ -587,10 +587,13 @@ impl Shared {
     }
 
     /// Snaps each note to the note of the scale nearest to its current position.
-    pub fn snap_all(&self, analysis: &Analysis, scale: Scale) {
+    pub fn snap_all(&self, analysis: &Analysis, scale: Scale, strength: f32) {
         let mut edits = self.edits.lock();
         for (shift, note) in edits.shifts.iter_mut().zip(&analysis.notes) {
-            *shift = (scale.snap(note.pitch + *shift) - note.pitch).clamp(-MAX_SHIFT, MAX_SHIFT);
+            // `strength` of the way from where the note is now to the note of the scale.
+            let heard = note.pitch + *shift;
+            let target = heard + (scale.snap(heard) - heard) * strength;
+            *shift = (target - note.pitch).clamp(-MAX_SHIFT, MAX_SHIFT);
         }
     }
 
@@ -842,7 +845,7 @@ mod tests {
         *shared.capture.lock() = buffer;
         shared.analyze_capture();
         let analysis = shared.analysis.lock().clone().unwrap();
-        shared.snap_all(&analysis, Scale::default());
+        shared.snap_all(&analysis, Scale::default(), 1.0);
         let shifts = shared.edits.lock().shifts.clone();
         assert!(
             (shifts[0] + 0.3).abs() < 0.05 && (shifts[1] - 0.4).abs() < 0.05,
@@ -855,7 +858,7 @@ mod tests {
             kind: crate::scale::ScaleKind::Major,
         };
         shared.set_shift(1, -0.9);
-        shared.snap_all(&analysis, c_major);
+        shared.snap_all(&analysis, c_major, 1.0);
         let shifts = shared.edits.lock().shifts.clone();
         assert!((analysis.notes[1].pitch + shifts[1] - 59.0).abs() < 0.05, "{shifts:?}");
 
@@ -945,6 +948,34 @@ mod tests {
         for (index, (heard, line)) in heard_starts(&shared).iter().zip(&lines).enumerate().skip(1) {
             let start = analysis.frame_time(analysis.notes[index].start);
             assert!((heard - (start + line) / 2.0).abs() < 0.001, "note {index}: {heard}");
+        }
+    }
+
+    #[test]
+    fn correcting_all_can_stop_part_of_the_way() {
+        let shared = Shared::new();
+        let samples = crate::analysis::synth_melody(48_000.0, &[(57.3, 0.4, 0.2), (60.4, 0.4, 0.2)], 0.0);
+        let buffer = Arc::new(CaptureBuffer::new(48_000.0, 2.0));
+        samples.iter().for_each(|&sample| assert!(buffer.push(sample)));
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        let analysis = shared.analysis.lock().clone().unwrap();
+        assert_eq!(analysis.notes.len(), 2);
+        shared.snap_all(&analysis, Scale::default(), 0.5);
+        let halfway: Vec<f32> = (0..2).map(|index| shared.edits.lock().note(index).shift).collect();
+        for (shift, note) in halfway.iter().zip(&analysis.notes) {
+            let all_the_way = note.pitch.round() - note.pitch;
+            assert!(
+                (shift - all_the_way / 2.0).abs() < 0.01,
+                "{shift} instead of half of {all_the_way}"
+            );
+        }
+        // A second pass starts from where the notes are: three quarters of the way in all.
+        shared.snap_all(&analysis, Scale::default(), 0.5);
+        for (index, note) in analysis.notes.iter().enumerate() {
+            let shift = shared.edits.lock().note(index).shift;
+            let all_the_way = note.pitch.round() - note.pitch;
+            assert!((shift - all_the_way * 0.75).abs() < 0.01, "{shift}");
         }
     }
 
