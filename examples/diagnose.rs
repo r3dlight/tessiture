@@ -112,6 +112,64 @@ fn ripple_db(signal: &[f32], rate: f32) -> f32 {
     ripples.get(ripples.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// How hoarse a voice is, over the frames of its notes: `pitch` gives the pitch of each frame in
+/// hertz (zero where there is none). Returns the median and the worst tenth of how much one period
+/// looks like the next (1 for a perfectly steady voice), then the median change of length
+/// (jitter) and of level (shimmer) from one period to the next, in percent.
+fn hoarseness(signal: &[f32], rate: f32, hop: usize, pitch: &[f32]) -> (f32, f32, f32, f32) {
+    let (mut alike, mut jitter, mut shimmer) = (Vec::new(), Vec::new(), Vec::new());
+    for (frame, &hz) in pitch.iter().enumerate() {
+        if hz.is_nan() || hz <= 0.0 {
+            continue;
+        }
+        let period = rate / hz;
+        let start = frame * hop;
+        if start + (3.4 * period) as usize + 2 >= signal.len() {
+            continue;
+        }
+        // The lag at which the stretch starting at `from` is most like the one after it.
+        let best = |from: usize| -> (f32, f32) {
+            let length = period as usize;
+            let (low, high) = ((0.9 * period) as usize, (1.1 * period) as usize + 1);
+            let mut found = (f32::MIN, period);
+            for lag in low..=high {
+                let (mut dot, mut a, mut b) = (0.0f32, 0.0f32, 0.0f32);
+                for i in 0..length {
+                    let (x, y) = (signal[from + i], signal[from + lag + i]);
+                    dot += x * y;
+                    a += x * x;
+                    b += y * y;
+                }
+                let score = dot / (a * b).sqrt().max(1.0e-12);
+                if score > found.0 {
+                    found = (score, lag as f32);
+                }
+            }
+            found
+        };
+        let (first, lag) = best(start);
+        let (_, next) = best(start + lag as usize);
+        let energy = |from: usize| -> f32 { signal[from..from + period as usize].iter().map(|x| x * x).sum() };
+        let (a, b) = (energy(start).sqrt(), energy(start + lag as usize).sqrt());
+        alike.push(first);
+        jitter.push(100.0 * (next - lag).abs() / period);
+        shimmer.push(100.0 * (a - b).abs() / (0.5 * (a + b)).max(1.0e-12));
+    }
+    let at = |values: &mut Vec<f32>, share: f32| -> f32 {
+        values.sort_by(f32::total_cmp);
+        values
+            .get((values.len() as f32 * share) as usize)
+            .copied()
+            .unwrap_or(f32::NAN)
+    };
+    (
+        at(&mut alike, 0.5),
+        at(&mut alike, 0.1),
+        at(&mut jitter, 0.5),
+        at(&mut shimmer, 0.5),
+    )
+}
+
 /// The channels mixed into one.
 fn mono(channels: &[Vec<f32>]) -> Vec<f32> {
     (0..channels[0].len())
@@ -233,6 +291,30 @@ fn main() {
                 "level dip between pulses in the result: {:.1} dB",
                 ripple_db(&mono(&out), rate)
             );
+            // How steady the voice is from one period to the next, before and after.
+            let mut wanted = vec![0.0f32; analysis.pitch.len()];
+            let mut sung = vec![0.0f32; analysis.pitch.len()];
+            for note in &analysis.notes {
+                for frame in note.start..note.end {
+                    if !analysis.pitch[frame].is_nan() {
+                        sung[frame] = hz(analysis.pitch[frame]);
+                        wanted[frame] = hz(analysis.pitch[frame] + shift);
+                    }
+                }
+            }
+            for (name, signal, pitch) in [
+                (
+                    "take",
+                    mono(&analysis.channels().into_iter().map(<[f32]>::to_vec).collect::<Vec<_>>()),
+                    &sung,
+                ),
+                ("result", mono(&out), &wanted),
+            ] {
+                let (alike, worst, jitter, shimmer) = hoarseness(&signal, rate, analysis.hop, pitch);
+                println!(
+                    "steadiness of the {name}: one period is like the next at {alike:.3} (worst tenth {worst:.3}), jitter {jitter:.2} %, shimmer {shimmer:.1} %"
+                );
+            }
             // What the analysis hears in the result, against what it heard in the take.
             let heard = analyze_channels(out, rate, 0);
             let median = |notes: &[tessiture::analysis::Note]| {

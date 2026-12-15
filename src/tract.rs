@@ -39,6 +39,16 @@ pub struct Tract {
     coefficients: Vec<f32>,
 }
 
+/// The resonances each sample of a passage is given back; see [`Tract::timbre`].
+pub struct Timbre {
+    origin: Vec<f64>,
+    scale: Vec<f32>,
+    /// One row of coefficients per hop of the passage, and the gain that goes with it; empty if
+    /// no resonance is moved.
+    warped: Vec<f32>,
+    gains: Vec<f32>,
+}
+
 /// Reflection coefficients of a windowed frame (Levinson-Durbin recursion).
 fn reflection(frame: &[f32], order: usize, sample_rate: f32, out: &mut [f32]) {
     out.fill(0.0);
@@ -56,9 +66,20 @@ fn reflection(frame: &[f32], order: usize, sample_rate: f32, out: &mut [f32]) {
         let x = std::f64::consts::TAU * SMOOTHING_HZ * lag as f64 / sample_rate as f64;
         *slot *= (-0.5 * x * x).exp();
     }
+    levinson(&correlation, out);
+}
+
+/// Reflection coefficients of the filter whose response has the correlation given, lag by lag
+/// (Levinson-Durbin recursion). Returns the power the filter leaves unexplained.
+fn levinson(correlation: &[f64], out: &mut [f32]) -> f64 {
+    let order = out.len();
+    out.fill(0.0);
     let mut predictor = vec![0.0f64; order + 1];
     let mut previous = vec![0.0f64; order + 1];
     let mut error = correlation[0];
+    if error <= 1.0e-12 {
+        return 0.0;
+    }
     for stage in 1..=order {
         let mut sum = correlation[stage];
         for i in 1..stage {
@@ -76,6 +97,63 @@ fn reflection(frame: &[f32], order: usize, sample_rate: f32, out: &mut [f32]) {
             break;
         }
     }
+    error
+}
+
+/// Number of frequencies the response of a filter is read at when its resonances are moved.
+const WARP_POINTS: usize = 512;
+
+/// Moves every resonance of a filter to `scale` times its frequency: below one, the voice gets
+/// the resonances of a longer throat. Returns what the excitation must be multiplied by for the
+/// moved response to keep its level.
+fn warp(reflection: &[f32], scale: f32, out: &mut [f32]) -> f32 {
+    let order = reflection.len();
+    let predictor = predictor_of(reflection);
+    let mut correlation = vec![0.0f64; order + 1];
+    for point in 0..WARP_POINTS {
+        let frequency = std::f64::consts::PI * (point as f64 + 0.5) / WARP_POINTS as f64;
+        // The response wanted here is the one the filter had at this other frequency; past the
+        // top of the spectrum, the one it had at the top.
+        let read = (frequency / scale.max(0.1) as f64).min(std::f64::consts::PI);
+        let (step_re, step_im) = (read.cos(), -read.sin());
+        let (mut turn_re, mut turn_im) = (1.0f64, 0.0f64);
+        let (mut re, mut im) = (1.0f64, 0.0f64);
+        for &a in &predictor[1..] {
+            (turn_re, turn_im) = (
+                turn_re * step_re - turn_im * step_im,
+                turn_re * step_im + turn_im * step_re,
+            );
+            re += a * turn_re;
+            im += a * turn_im;
+        }
+        let power = 1.0 / (re * re + im * im).max(1.0e-12);
+        // cos(lag × frequency), from one lag to the next.
+        let twice = 2.0 * frequency.cos();
+        let (mut before, mut current) = (frequency.cos(), 1.0f64);
+        for slot in correlation.iter_mut() {
+            *slot += power * current;
+            (before, current) = (current, twice * current - before);
+        }
+    }
+    correlation.iter_mut().for_each(|slot| *slot /= WARP_POINTS as f64);
+    levinson(&correlation, out).max(0.0).sqrt() as f32
+}
+
+/// Predictor of a set of reflection coefficients; `out[0]` is one.
+fn predictor_of(reflection: &[f32]) -> Vec<f64> {
+    let order = reflection.len();
+    let mut predictor = vec![0.0f64; order + 1];
+    let mut previous = vec![0.0f64; order + 1];
+    predictor[0] = 1.0;
+    for stage in 1..=order {
+        let k = reflection[stage - 1] as f64;
+        previous[..stage].copy_from_slice(&predictor[..stage]);
+        predictor[stage] = k;
+        for i in 1..stage {
+            predictor[i] = previous[i] + k * previous[stage - i];
+        }
+    }
+    predictor
 }
 
 /// One step of the filter that removes the resonances. `state` holds one value per stage, in
@@ -193,20 +271,65 @@ impl Tract {
             .collect()
     }
 
-    /// Puts the resonances back on an excitation that starts at sample `from` of the take.
-    /// `origin` tells, for each sample of the excitation, which position of the take it comes
-    /// from: the resonances heard there are the ones the take had at that position. `samples` is
-    /// the channel the excitation was taken from, for what comes before `from`.
-    pub fn resonate(&self, excitation: &[f32], from: usize, origin: &[f64], samples: &[f32]) -> Vec<f32> {
+    /// Prepares what [`Tract::resonate`] needs: `origin` tells, for each sample to come out, which
+    /// position of the take it comes from, and `scale` what the frequencies of the resonances the
+    /// take had there are multiplied by. Nothing here depends on the channel.
+    pub fn timbre(&self, origin: Vec<f64>, scale: Vec<f32>) -> Timbre {
+        let length = origin.len().min(scale.len());
+        let mut coefficients = vec![0.0f32; self.order];
+        // Moved resonances are worked out once per hop, and glide in between like the others.
+        let moved = scale[..length].iter().any(|&scale| scale != 1.0);
+        let rows = if moved { length / self.hop + 2 } else { 0 };
+        let mut warped = vec![0.0f32; rows * self.order];
+        let mut gains = vec![1.0f32; rows];
+        for (row, (slot, gain)) in warped.chunks_exact_mut(self.order).zip(&mut gains).enumerate() {
+            let i = (row * self.hop).min(length - 1);
+            self.at(origin[i], &mut coefficients);
+            if scale[i] != 1.0 {
+                *gain = warp(&coefficients, scale[i], slot);
+            } else {
+                slot.copy_from_slice(&coefficients);
+            }
+        }
+        Timbre {
+            origin,
+            scale,
+            warped,
+            gains,
+        }
+    }
+
+    /// Puts the resonances back on an excitation that starts at sample `from` of the take, as
+    /// `timbre` says. `samples` is the channel the excitation was taken from, for what comes
+    /// before `from`.
+    pub fn resonate(&self, excitation: &[f32], from: usize, timbre: &Timbre, samples: &[f32]) -> Vec<f32> {
+        let Timbre {
+            origin,
+            scale,
+            warped,
+            gains,
+        } = timbre;
         let mut state = self.state_before(samples, from);
         let mut coefficients = vec![0.0f32; self.order];
         let mut scratch = vec![0.0f64; self.order];
-        excitation
-            .iter()
-            .zip(origin)
-            .map(|(&pulse, &position)| {
-                self.at(position, &mut coefficients);
-                let sample = restore(pulse as f64, &coefficients, &mut state, &mut scratch) as f32;
+        let length = excitation.len().min(origin.len()).min(scale.len());
+        (0..length)
+            .map(|i| {
+                let mut pulse = excitation[i] as f64;
+                if scale[i] == 1.0 {
+                    // Untouched resonances are read exactly where they were estimated: a passage
+                    // that is not transposed comes out as it went in.
+                    self.at(origin[i], &mut coefficients);
+                } else {
+                    let row = i / self.hop;
+                    let share = (i - row * self.hop) as f32 / self.hop as f32;
+                    let (a, b) = warped[row * self.order..(row + 2) * self.order].split_at(self.order);
+                    for ((slot, &a), &b) in coefficients.iter_mut().zip(a).zip(b) {
+                        *slot = a + (b - a) * share;
+                    }
+                    pulse *= (gains[row] + (gains[row + 1] - gains[row]) * share) as f64;
+                }
+                let sample = restore(pulse, &coefficients, &mut state, &mut scratch) as f32;
                 // A filter pushed to its limit by a sudden change of coefficients must not leave
                 // a value that is not a number behind it.
                 if sample.is_finite() {
@@ -281,7 +404,8 @@ mod tests {
         let tract = Tract::new(&voice, 1_000, 17_000, rate);
         let excitation = tract.excitation(&voice);
         let origin: Vec<f64> = (from..to).map(|position| position as f64).collect();
-        let back = tract.resonate(&excitation[from - 1_000..to - 1_000], from, &origin, &voice);
+        let still = tract.timbre(origin.clone(), vec![1.0; origin.len()]);
+        let back = tract.resonate(&excitation[from - 1_000..to - 1_000], from, &still, &voice);
         let worst = back
             .iter()
             .zip(&voice[from..to])
@@ -309,7 +433,8 @@ mod tests {
             })
             .collect();
         let origin: Vec<f64> = (from..to).map(|position| position as f64).collect();
-        let low = tract.resonate(&sparse, from, &origin, &voice);
+        let still = tract.timbre(origin.clone(), vec![1.0; origin.len()]);
+        let low = tract.resonate(&sparse, from, &still, &voice);
         assert!(low.iter().all(|sample| sample.is_finite()));
         // In the periods whose pulse is gone, the resonances are still ringing: there is sound
         // where bare grains would have left silence.
@@ -320,6 +445,39 @@ mod tests {
         assert!(silent > 0.02 * energy(&low), "{}", silent / energy(&low));
     }
 
+    /// Level of a signal at one frequency.
+    fn level_at(samples: &[f32], rate: f32, frequency: f32) -> f64 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, &sample) in samples.iter().enumerate() {
+            let phase = std::f64::consts::TAU * frequency as f64 * n as f64 / rate as f64;
+            re += sample as f64 * phase.cos();
+            im += sample as f64 * phase.sin();
+        }
+        re.hypot(im)
+    }
+
+    #[test]
+    fn the_resonances_can_be_moved_down() {
+        let rate = 48_000.0;
+        // Harmonics every 200 Hz under resonances at 700 Hz and 1200 Hz: once the upper one is
+        // brought to 1020 Hz, the harmonic at 1000 Hz gains on those at 1200 Hz and 1400 Hz.
+        let voice = vowel(rate, 200.0, 0.5);
+        let (from, to) = (4_800, 19_200);
+        let tract = Tract::new(&voice, 2_400, 21_600, rate);
+        let excitation = tract.excitation(&voice);
+        let origin: Vec<f64> = (from..to).map(|position| position as f64).collect();
+        let lower = tract.timbre(origin.clone(), vec![0.85; origin.len()]);
+        let low = tract.resonate(&excitation[from - 2_400..to - 2_400], from, &lower, &voice);
+        assert!(low.iter().all(|sample| sample.is_finite()));
+        let balance = |signal: &[f32], a: f32, b: f32| level_at(signal, rate, a) / level_at(signal, rate, b);
+        let before = &voice[from..to];
+        assert!(balance(&low, 1_000.0, 1_200.0) > 2.0 * balance(before, 1_000.0, 1_200.0));
+        assert!(balance(&low, 1_000.0, 1_400.0) > 2.0 * balance(before, 1_000.0, 1_400.0));
+        // The level stays about what it was.
+        let change = energy(&low) / energy(before);
+        assert!((0.5..2.0).contains(&change), "level changed by {change}");
+    }
+
     #[test]
     fn silence_and_tiny_stretches_are_harmless() {
         let rate = 48_000.0;
@@ -328,6 +486,8 @@ mod tests {
         assert!(tract.excitation(&silence).iter().all(|&sample| sample == 0.0));
         let empty = Tract::new(&silence, 5_000, 9_000, rate);
         assert!(empty.excitation(&silence).is_empty());
-        assert!(empty.resonate(&[], 4_000, &[], &silence).is_empty());
+        assert!(empty
+            .resonate(&[], 4_000, &empty.timbre(Vec::new(), Vec::new()), &silence)
+            .is_empty());
     }
 }

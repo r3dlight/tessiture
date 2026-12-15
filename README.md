@@ -276,10 +276,12 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   sources on the left and on the right.
 - The capture buffer holds five minutes and takes about 58 MB of memory per channel at 48 kHz.
 - The transposition has been measured on synthetic signals and on two takes of one male voice, not
-  judged by ear on many voices. On those takes, an octave below, 93 to 95 % of the frames of the
-  notes come out at the wanted pitch, and the others mostly at the starts and ends of notes, where
+  judged by ear on many voices. On those takes, an octave below, 91 to 93 % of the frames of the
+  notes are read at the wanted pitch, and the others mostly at the starts and ends of notes, where
   no pitch is read. The sound keeps a deeper dip between the pulses of the voice than a voice sung
-  at that pitch (about 24 dB against 13 dB), so a full octave down still sounds processed. Towards
+  at that pitch (about 23 dB against 13 dB), so a full octave down still sounds processed. The
+  timbre is lowered with the pitch by a fixed amount, which cannot be set yet, and such a passage
+  takes about half its length to compute. Towards
   an octave above, a few percent of the frames still come out with a trace of the original octave.
 - The tempo grid assumes a constant tempo and time signature. With tempo automation the lines drift
   away from the host's.
@@ -365,7 +367,13 @@ Code comments, test messages and commit messages are written in English.
   resonances do not lock onto the harmonics of the note. Only the excitation is cut into grains,
   with the marks placed on its pulses, read over a few neighbouring periods. The excitation laid
   at the new pitch then goes back through the resonances of the place it comes from, which ring on
-  between the pulses as they do in a voice.
+  between the pulses as they do in a voice. The marks are then steadied against the noise of
+  their reading: pulses that come a couple of samples early or late make a voice hoarse.
+- **Timbre of a voice taken far down.** A voice that sings an octave lower comes from a longer
+  throat. With the resonances left where they were, it is a small throat with slow vocal folds
+  that is heard, which sounds like a hoarse old voice. Below three semitones down, the resonances
+  therefore follow the pitch part of the way: an octave down, they come 15 % lower. The response
+  of the prediction filter is read at the moved frequencies and fitted again, once every 5 ms.
 - **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms moving
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
   follows the resulting curve frame by frame.

@@ -289,11 +289,12 @@ l'hôte.
   deux sources différentes à gauche et à droite.
 - Le tampon de capture contient cinq minutes et occupe environ 58 Mo de mémoire par canal à 48 kHz.
 - La transposition a été mesurée sur des signaux de synthèse et sur deux prises d'une voix d'homme,
-  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, une octave plus bas, 93 à 95 % des
+  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, une octave plus bas, 91 à 93 % des
   trames des notes sortent à la hauteur voulue, et les autres surtout aux débuts et aux fins de
   notes, où aucune hauteur n'est lue. Le son garde un creux plus profond entre les impulsions de la
-  voix qu'une voix chantée à cette hauteur (environ 24 dB contre 13 dB) : une octave entière vers le
-  grave s'entend donc encore comme un traitement. Vers une octave au-dessus, quelques pour cent des
+  voix qu'une voix chantée à cette hauteur (environ 23 dB contre 13 dB) : une octave entière vers le
+  grave s'entend donc encore comme un traitement. Le timbre descend avec la hauteur d'une quantité
+  fixe, pas encore réglable, et un tel passage demande environ la moitié de sa durée en calcul. Vers une octave au-dessus, quelques pour cent des
   trames gardent une trace de l'octave d'origine.
 - La grille de tempo suppose un tempo et une mesure constants. Avec une automation de tempo, les
   lignes s'écartent de celles de l'hôte.
@@ -382,7 +383,14 @@ anglais.
   la note. Seule l'excitation est découpée en grains, avec les marques posées sur ses impulsions,
   lues sur quelques périodes voisines. L'excitation reposée à la nouvelle hauteur repasse ensuite
   dans les résonances de l'endroit d'où elle vient, qui continuent de sonner entre les impulsions
-  comme dans une voix.
+  comme dans une voix. Les marques sont ensuite stabilisées contre le bruit de leur lecture : des
+  impulsions en avance ou en retard de quelques échantillons rendent une voix rauque.
+- **Timbre d'une voix très descendue.** Une voix qui chante une octave plus bas vient d'une gorge
+  plus longue. Avec les résonances laissées en place, on entend une petite gorge aux cordes vocales
+  lentes, c'est-à-dire une vieille voix rauque. Au-delà de trois demi-tons vers le grave, les
+  résonances suivent donc la hauteur sur une partie du chemin : une octave plus bas, elles
+  descendent de 15 %. La réponse du filtre de prédiction est lue aux fréquences déplacées puis
+  ajustée de nouveau, toutes les 5 ms.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.

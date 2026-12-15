@@ -10,7 +10,7 @@
 //! brought back in phase with the original before handing back to it.
 
 use crate::analysis::{Analysis, Note};
-use crate::tract::Tract;
+use crate::tract::{Timbre, Tract};
 use std::ops::Range;
 
 /// Length of the fade between the original signal and a group of transposed notes.
@@ -57,6 +57,11 @@ pub const MAX_TOTAL_SHIFT: f32 = MAX_SHIFT + 1.0;
 /// leave audible gaps between them: the grains are then cut out of the excitation of the voice
 /// instead, and its resonances are put back afterwards. See [`crate::tract`].
 const TRACT_BELOW: f32 = 0.841;
+/// How much of the way the resonances follow the pitch below that ratio, in the exponent: an octave
+/// down, they come 15 % lower. A voice that sings an octave lower comes from a longer throat; with
+/// the resonances left where they were, it is a small throat with slow vocal folds that is heard,
+/// which sounds like a hoarse old voice.
+const TIMBRE_FOLLOWS: f32 = 0.3126;
 /// Where the take is moved without being stretched, a grain that has no pitch recovers the distance
 /// to its exact place by up to this share of the period at each step: nothing is heard of it, and
 /// the grains are in place when the note starts.
@@ -719,8 +724,9 @@ struct Grains {
     /// For each sample, the share of the result in what is heard; the rest is the take as it was.
     blend: Vec<f32>,
     /// Set where the pitch goes far down: the resonances of the passage, and for each sample the
-    /// position of the take whose resonances are heard there.
-    tract: Option<(Tract, Vec<f64>)>,
+    /// position of the take whose resonances are heard there, and what their frequencies are
+    /// multiplied by.
+    tract: Option<(Tract, Timbre)>,
 }
 
 impl Grains {
@@ -737,7 +743,7 @@ impl Grains {
 
     /// The transposed passage of a channel, before any gain.
     fn shifted(&self, samples: &[f32]) -> Vec<f32> {
-        let Some((tract, origin)) = &self.tract else {
+        let Some((tract, timbre)) = &self.tract else {
             return self.overlap(&|i| {
                 if i >= 0 && (i as usize) < samples.len() {
                     samples[i as usize]
@@ -757,7 +763,7 @@ impl Grains {
                 0.0
             }
         });
-        tract.resonate(&laid, self.from, origin, samples)
+        tract.resonate(&laid, self.from, timbre, samples)
     }
 
     /// The grains of a signal, overlapped and added. `read` gives the signal at a position of the
@@ -983,8 +989,26 @@ fn place_grains(
         gain: vec![1.0; length],
         blend,
         tract: tract.map(|tract| {
-            let origin = (0..length).map(|i| source_of((from + i) as f64)).collect();
-            (tract, origin)
+            let origin: Vec<f64> = (0..length).map(|i| source_of((from + i) as f64)).collect();
+            // The timbre follows the pitch part of the way; it is worked out every few samples
+            // and glides in between.
+            const STEP: usize = 32;
+            let coarse: Vec<f32> = (0..length / STEP + 2)
+                .map(|step| {
+                    let at = origin[(step * STEP).min(length - 1)].round().max(0.0) as usize;
+                    let (ratio, edited) = ratio_at(at);
+                    let timbre = (ratio / TRACT_BELOW).min(1.0).powf(TIMBRE_FOLLOWS);
+                    1.0 + (timbre - 1.0) * edited
+                })
+                .collect();
+            let timbre = (0..length)
+                .map(|i| {
+                    let share = (i % STEP) as f32 / STEP as f32;
+                    coarse[i / STEP] + (coarse[i / STEP + 1] - coarse[i / STEP]) * share
+                })
+                .collect();
+            let timbre = tract.timbre(origin, timbre);
+            (tract, timbre)
         }),
     };
     grains.gain = level_gain(&grains, samples, source_of, &retuned);
@@ -1208,7 +1232,31 @@ fn pulse_marks(
         let after = moved.last().map_or(0, |&previous| previous + 1);
         moved.push(target.max(after));
     }
-    moved.into_iter().map(|mark| mark + start).collect()
+    // How far each mark was moved changes little from one period to the next. What does change is
+    // mostly the noise of the reading, and it would be heard: marks that wander by a couple of
+    // samples make the pulses come unevenly, which is what a hoarse voice does. Each move is
+    // therefore replaced by the mean of the moves around it that agree with it.
+    let moves: Vec<Option<f32>> = (0..marks.len())
+        .map(|index| profiles[index].map(|_| moved[index] as f32 - marks[index] as f32))
+        .collect();
+    let mut steady: Vec<usize> = Vec::with_capacity(marks.len());
+    for (index, &mark) in marks.iter().enumerate() {
+        let target = match moves[index] {
+            Some(own) => {
+                let close = period_at(mark + start).max(2.0) / 8.0;
+                let around = moves[index.saturating_sub(NEIGHBOURS)..(index + NEIGHBOURS + 1).min(moves.len())]
+                    .iter()
+                    .flatten()
+                    .filter(|&&other| (other - own).abs() <= close);
+                let (sum, count) = around.fold((0.0f32, 0u32), |(sum, count), &other| (sum + other, count + 1));
+                (mark as f32 + sum / count.max(1) as f32).round().max(0.0) as usize
+            }
+            None => moved[index],
+        };
+        let after = steady.last().map_or(0, |&previous| previous + 1);
+        steady.push(target.max(after));
+    }
+    steady.into_iter().map(|mark| mark + start).collect()
 }
 
 /// Mixes the rendered groups into the original signal. Returns the full signal, channel by channel,
