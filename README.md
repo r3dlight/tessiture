@@ -276,9 +276,11 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   sources on the left and on the right.
 - The capture buffer holds five minutes and takes about 58 MB of memory per channel at 48 kHz.
 - The transposition has been measured on synthetic signals and on two takes of one male voice, not
-  judged by ear on many voices. On those takes it holds the pitch and the level down to an octave
-  below. Towards an octave above, a few percent of the frames still come out with a trace of the
-  original octave.
+  judged by ear on many voices. On those takes, an octave below, 93 to 95 % of the frames of the
+  notes come out at the wanted pitch, and the others mostly at the starts and ends of notes, where
+  no pitch is read. The sound keeps a deeper dip between the pulses of the voice than a voice sung
+  at that pitch (about 24 dB against 13 dB), so a full octave down still sounds processed. Towards
+  an octave above, a few percent of the frames still come out with a trace of the original octave.
 - The tempo grid assumes a constant tempo and time signature. With tempo automation the lines drift
   away from the host's.
 - The level display in the overview shows the take as recorded, not the shifted notes.
@@ -301,6 +303,7 @@ corner switches it, and the choice is saved with the plugin state, so with the h
 | `src/i18n.rs` | Interface texts, per language. |
 | `src/grid.rs` | Tempo grid of the host: bars, beats, subdivisions, nearest line. |
 | `src/shift.rs` | Transposition and time shifting of notes (TD-PSOLA), drift and vibrato, mixing with the take. |
+| `src/tract.rs` | Linear prediction: resonances of the voice apart from its excitation, for large intervals downwards. |
 | `src/scale.rs` | Scales and snapping a pitch to a scale. |
 | `src/persist.rs` | Saving the take and the corrections in the plugin state. |
 | `src/lib.rs` | The plugin: capture on the audio thread, analysis started as a background task. |
@@ -355,6 +358,14 @@ Code comments, test messages and commit messages are written in English.
   brought back to what it was. When a note goes down, its grains end up apart from each other. They
   are then left as windowed pulses, instead of being divided by the sum of the windows, which would
   bring back the periods of the take between them.
+- **More than three semitones down.** Two-period grains laid an octave apart no longer overlap: the
+  voice falls silent between two pulses and sounds like a robot. Below three semitones down, the
+  take is therefore split by linear prediction (`src/tract.rs`) into the resonances of the mouth
+  and throat and the signal that excites them. The prediction is smoothed over 110 Hz, so that the
+  resonances do not lock onto the harmonics of the note. Only the excitation is cut into grains,
+  with the marks placed on its pulses, read over a few neighbouring periods. The excitation laid
+  at the new pitch then goes back through the resonances of the place it comes from, which ring on
+  between the pulses as they do in a voice.
 - **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms moving
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
   follows the resulting curve frame by frame.

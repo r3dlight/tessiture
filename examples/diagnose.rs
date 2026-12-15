@@ -78,9 +78,54 @@ fn write_wav(path: &str, channels: &[Vec<f32>], rate: f32) {
     fs::write(path, out).expect("cannot write the file");
 }
 
+/// How deep the level dips between two pulses of the voice, in dB: the level over one millisecond
+/// is followed through each 30 ms frame, and the gap between its highest and lowest points is
+/// taken; the result is the median over the loud frames. A sung vowel rings from one pulse to the
+/// next and stays within a few dB; separate bursts, which sound like a robot, dip much deeper.
+fn ripple_db(signal: &[f32], rate: f32) -> f32 {
+    let (window, step, frame) = (
+        (rate * 0.001) as usize,
+        (rate * 0.00025) as usize,
+        (rate * 0.03) as usize,
+    );
+    let level = |from: usize| -> f32 {
+        let sum: f32 = signal[from..from + window].iter().map(|sample| sample * sample).sum();
+        (sum / window as f32).sqrt()
+    };
+    let frames: Vec<(f32, f32)> = (0..signal.len().saturating_sub(frame + window))
+        .step_by(frame)
+        .map(|start| {
+            let levels: Vec<f32> = (start..start + frame).step_by(step.max(1)).map(level).collect();
+            let (high, low) = levels.iter().fold((0.0f32, f32::MAX), |(high, low), &level| {
+                (high.max(level), low.min(level))
+            });
+            (high, 20.0 * (high / low.max(1.0e-9)).log10())
+        })
+        .collect();
+    let loudest = frames.iter().fold(0.0f32, |loudest, &(high, _)| loudest.max(high));
+    let mut ripples: Vec<f32> = frames
+        .iter()
+        .filter(|&&(high, _)| high > 0.2 * loudest)
+        .map(|&(_, ripple)| ripple)
+        .collect();
+    ripples.sort_by(f32::total_cmp);
+    ripples.get(ripples.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// The channels mixed into one.
+fn mono(channels: &[Vec<f32>]) -> Vec<f32> {
+    (0..channels[0].len())
+        .map(|i| channels.iter().map(|channel| channel[i]).sum::<f32>() / channels.len() as f32)
+        .collect()
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let (channels, rate) = read_wav(&args[1]);
+    println!(
+        "level dip between pulses in the take: {:.1} dB",
+        ripple_db(&mono(&channels), rate)
+    );
     let bpm: f64 = args[2].parse().unwrap();
     let analysis = analyze_channels(channels, rate, 0);
     println!("{} take", if analysis.stereo.is_some() { "stereo" } else { "mono" });
@@ -184,6 +229,10 @@ fn main() {
         write_wav(path, &out, rate);
         println!("written {path}");
         if let Some(shift) = transpose {
+            println!(
+                "level dip between pulses in the result: {:.1} dB",
+                ripple_db(&mono(&out), rate)
+            );
             // What the analysis hears in the result, against what it heard in the take.
             let heard = analyze_channels(out, rate, 0);
             let median = |notes: &[tessiture::analysis::Note]| {
@@ -191,6 +240,31 @@ fn main() {
                 pitches.sort_by(f32::total_cmp);
                 pitches.get(pitches.len() / 2).copied().unwrap_or(f32::NAN)
             };
+            // Frame by frame inside the notes: where the pitch landed.
+            let (mut there, mut stayed, mut elsewhere, mut lost) = (0, 0, 0, 0);
+            for note in &analysis.notes {
+                let frames = note.start..note.end;
+                for (frame, &was) in frames.clone().zip(&analysis.pitch[frames]) {
+                    let is = heard.pitch.get(frame).copied().unwrap_or(f32::NAN);
+                    if was.is_nan() {
+                        continue;
+                    }
+                    match is - was {
+                        moved if moved.is_nan() => lost += 1,
+                        moved if (moved - shift).abs() < 1.0 => there += 1,
+                        moved if moved.abs() < 1.0 => stayed += 1,
+                        _ => elsewhere += 1,
+                    }
+                }
+            }
+            let total = (there + stayed + elsewhere + lost).max(1) as f32 / 100.0;
+            println!(
+                "frames of the notes: {:.1} % at the wanted pitch, {:.1} % still at the pitch of the take, {:.1} % elsewhere, {:.1} % without a pitch",
+                there as f32 / total,
+                stayed as f32 / total,
+                elsewhere as f32 / total,
+                lost as f32 / total
+            );
             println!(
                 "transposed by {shift:+} semitones: {} notes heard for {} in the take, median pitch moved by {:+.2} semitones",
                 heard.notes.len(),

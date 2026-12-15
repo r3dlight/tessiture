@@ -145,7 +145,7 @@ opening the menu again.
 A choice is greyed out when it would take a note too far: a note never goes further than an octave
 and a semitone from its original pitch. Breaths and unpitched consonants stay as they are.
 
-Downwards, a full octave holds well. Upwards, an octave may leave a trace of the original octave
+Downwards, a full octave holds its pitch but can still sound processed. Upwards, an octave may leave a trace of the original octave
 here and there (see the known limits).
 
 ## Drift and vibrato
@@ -352,6 +352,6 @@ below follows from the formats each host accepts and still has to be checked. Re
   the same correction. That suits one voice in stereo, not two different sources left and right.
 - The overview shows the waveform of the original take, not of the shifted notes.
 - Moving a note up by close to an octave can leave a trace of the original octave. Down to an
-  octave below, the pitch and the level hold.
+  octave below, the pitch and the level hold, but a full octave can still sound processed.
 - The plugin is young, and the quality of the correction has mostly been measured on synthetic
   sounds and on one voice. Feedback on other voices is welcome.

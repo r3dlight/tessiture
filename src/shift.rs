@@ -10,6 +10,7 @@
 //! brought back in phase with the original before handing back to it.
 
 use crate::analysis::{Analysis, Note};
+use crate::tract::Tract;
 use std::ops::Range;
 
 /// Length of the fade between the original signal and a group of transposed notes.
@@ -52,6 +53,10 @@ pub const MAX_SHIFT: f32 = 12.0;
 /// Largest shift a note can hold once the whole take is transposed: an octave, plus the correction
 /// of up to a semitone the note may already carry.
 pub const MAX_TOTAL_SHIFT: f32 = MAX_SHIFT + 1.0;
+/// Below this frequency ratio (three semitones down), whole grains of the voice laid further apart
+/// leave audible gaps between them: the grains are then cut out of the excitation of the voice
+/// instead, and its resonances are put back afterwards. See [`crate::tract`].
+const TRACT_BELOW: f32 = 0.841;
 /// Where the take is moved without being stretched, a grain that has no pitch recovers the distance
 /// to its exact place by up to this share of the period at each step: nothing is heard of it, and
 /// the grains are in place when the note starts.
@@ -635,6 +640,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         &source_of,
         &voiced_at,
         Some(landing),
+        Some(analysis.sample_rate),
     );
     Segment {
         start: from,
@@ -682,7 +688,9 @@ pub fn shift_segment(
     voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
 ) -> Vec<f32> {
-    match place_grains(samples, from, to, ratio_at, period_at, source_of, voiced_at, landing) {
+    match place_grains(
+        samples, from, to, ratio_at, period_at, source_of, voiced_at, landing, None,
+    ) {
         Some(grains) => grains.lay(samples),
         None => samples[from..to].to_vec(),
     }
@@ -710,12 +718,15 @@ struct Grains {
     gain: Vec<f32>,
     /// For each sample, the share of the result in what is heard; the rest is the take as it was.
     blend: Vec<f32>,
+    /// Set where the pitch goes far down: the resonances of the passage, and for each sample the
+    /// position of the take whose resonances are heard there.
+    tract: Option<(Tract, Vec<f64>)>,
 }
 
 impl Grains {
     /// Cuts the grains out of a channel of the take and lays them back.
     fn lay(&self, samples: &[f32]) -> Vec<f32> {
-        let shifted = self.overlap(samples);
+        let shifted = self.shifted(samples);
         (0..self.to - self.from)
             .map(|i| {
                 let dry = samples[self.from + i];
@@ -724,21 +735,40 @@ impl Grains {
             .collect()
     }
 
-    /// The grains of a channel, overlapped and added, before any gain.
-    fn overlap(&self, samples: &[f32]) -> Vec<f32> {
-        let (from, to) = (self.from, self.to);
-        let at = |position: f64| -> f32 {
-            // Interpolated read, zero outside the take.
-            let floor = position.floor();
-            let index = floor as isize;
-            let fraction = (position - floor) as f32;
-            let read = |i: isize| {
+    /// The transposed passage of a channel, before any gain.
+    fn shifted(&self, samples: &[f32]) -> Vec<f32> {
+        let Some((tract, origin)) = &self.tract else {
+            return self.overlap(&|i| {
                 if i >= 0 && (i as usize) < samples.len() {
                     samples[i as usize]
                 } else {
                     0.0
                 }
-            };
+            });
+        };
+        // Far down, the grains are cut out of the excitation, and the resonances put back on the
+        // result: each pulse rings on its own, however far the next one is.
+        let excitation = tract.excitation(samples);
+        let start = tract.start as isize;
+        let laid = self.overlap(&|i| {
+            if i >= start && ((i - start) as usize) < excitation.len() {
+                excitation[(i - start) as usize]
+            } else {
+                0.0
+            }
+        });
+        tract.resonate(&laid, self.from, origin, samples)
+    }
+
+    /// The grains of a signal, overlapped and added. `read` gives the signal at a position of the
+    /// take, zero outside it.
+    fn overlap(&self, read: &dyn Fn(isize) -> f32) -> Vec<f32> {
+        let (from, to) = (self.from, self.to);
+        let at = |position: f64| -> f32 {
+            // Interpolated read.
+            let floor = position.floor();
+            let index = floor as isize;
+            let fraction = (position - floor) as f32;
             read(index) * (1.0 - fraction) + read(index + 1) * fraction
         };
         let mut sum = vec![0.0f32; to - from];
@@ -773,9 +803,29 @@ fn place_grains(
     source_of: &dyn Fn(f64) -> f64,
     voiced_at: &dyn Fn(usize) -> bool,
     landing: Option<Landing>,
+    sample_rate: Option<f32>,
 ) -> Option<Grains> {
     let length = to - from;
-    let marks = pitch_marks(samples, from, to, period_at);
+    // Where the pitch goes far down, the grains are taken from the excitation of the voice; this
+    // needs the sample rate, which a caller that only has a bare signal does not give.
+    let deep = (from..to).step_by(64).any(|sample| {
+        let (ratio, edited) = ratio_at(sample);
+        edited > 0.5 && ratio < TRACT_BELOW
+    });
+    let tract = sample_rate.filter(|_| deep).map(|rate| {
+        // Grains may be read as far as a note can be moved in time.
+        let reach = (rate * (MAX_TIME_SHIFT + 0.1)) as usize;
+        Tract::new(
+            samples,
+            from.saturating_sub(reach),
+            (to + reach).min(samples.len()),
+            rate,
+        )
+    });
+    let marks = match &tract {
+        Some(tract) => pulse_marks(tract, samples, from, to, period_at, voiced_at),
+        None => pitch_marks(samples, from, to, period_at),
+    };
     if marks.len() < 2 {
         return None;
     }
@@ -932,6 +982,10 @@ fn place_grains(
         scale,
         gain: vec![1.0; length],
         blend,
+        tract: tract.map(|tract| {
+            let origin = (0..length).map(|i| source_of((from + i) as f64)).collect();
+            (tract, origin)
+        }),
     };
     grains.gain = level_gain(&grains, samples, source_of, &retuned);
     Some(grains)
@@ -963,7 +1017,7 @@ fn level_gain(grains: &Grains, samples: &[f32], source_of: &dyn Fn(f64) -> f64, 
             0.0
         }
     };
-    let shifted = grains.overlap(samples);
+    let shifted = grains.shifted(samples);
     let (after, before) = (energy(&shifted), energy(samples));
     (0..length)
         .map(|i| {
@@ -1042,6 +1096,119 @@ fn pitch_marks(samples: &[f32], from: usize, to: usize, period_at: &dyn Fn(usize
         marks.push(mark);
     }
     marks
+}
+
+/// Pitch marks for grains cut out of the excitation: one per period, each on the pulse of its
+/// period. A grain centred between two pulses would hold half of each, and laying such grains
+/// further apart would keep both, that is the pitch of the take.
+fn pulse_marks(
+    tract: &Tract,
+    samples: &[f32],
+    from: usize,
+    to: usize,
+    period_at: &dyn Fn(usize) -> f32,
+    voiced_at: &dyn Fn(usize) -> bool,
+) -> Vec<usize> {
+    let start = tract.start;
+    let excitation = tract.excitation(samples);
+    // The marks are found on the voice itself, where one period looks most like the next; they
+    // are then moved, all by about the same share of a period, onto the pulses.
+    let marks: Vec<usize> = pitch_marks(samples, from, to, period_at)
+        .into_iter()
+        .map(|mark| mark.saturating_sub(start))
+        .collect();
+    // For each mark, how strong the excitation is at each place of its period, from half a period
+    // before the mark to half a period after it.
+    const PLACES: usize = 32;
+    let level = |centre: isize, half: isize| -> f32 {
+        (centre - half..=centre + half)
+            .filter(|&i| i >= 0 && (i as usize) < excitation.len())
+            .map(|i| excitation[i as usize].abs())
+            .sum()
+    };
+    let profiles: Vec<Option<[f32; PLACES]>> = marks
+        .iter()
+        .map(|&mark| {
+            if !voiced_at(mark + start) {
+                return None;
+            }
+            let period = period_at(mark + start).max(2.0);
+            let half = (period / 32.0).max(1.0) as isize;
+            let mut profile = [0.0f32; PLACES];
+            let mut total = 0.0;
+            for (place, slot) in profile.iter_mut().enumerate() {
+                let offset = (place as f32 / PLACES as f32 - 0.5) * period;
+                *slot = level(mark as isize + offset.round() as isize, half);
+                total += *slot;
+            }
+            // Every period weighs the same, loud or quiet.
+            if total > 0.0 {
+                profile.iter_mut().for_each(|slot| *slot /= total);
+            }
+            Some(profile)
+        })
+        .collect();
+    // The marks keep their phase from one to the next, so the pulse is at about the same place in
+    // neighbouring periods: the place is chosen on a dozen periods together, which sets aside the
+    // ones where noise or a second, weaker pulse is louder. A place close to the previous choice is
+    // preferred, so that the grains do not hop between two pulses of similar strength.
+    const NEIGHBOURS: usize = 6;
+    let mut moved: Vec<usize> = Vec::with_capacity(marks.len());
+    let mut chosen: Option<usize> = None;
+    for (index, &mark) in marks.iter().enumerate() {
+        let target = if profiles[index].is_some() {
+            let mut sum = [0.0f32; PLACES];
+            for profile in profiles[index.saturating_sub(NEIGHBOURS)..(index + NEIGHBOURS + 1).min(profiles.len())]
+                .iter()
+                .flatten()
+            {
+                sum.iter_mut().zip(profile).for_each(|(sum, level)| *sum += level);
+            }
+            let score = |place: usize| {
+                let near = chosen.is_some_and(|previous| {
+                    let apart = place.abs_diff(previous);
+                    apart.min(PLACES - apart) <= 2
+                });
+                sum[place] * if near { 1.25 } else { 1.0 }
+            };
+            let place = (0..PLACES)
+                .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+                .unwrap_or(PLACES / 2);
+            chosen = Some(place);
+            let period = period_at(mark + start).max(2.0);
+            // The place is refined to a fraction of a step, from how the strength is spread over
+            // the steps next to it: in whole steps the pulses would come out unevenly spaced. It
+            // is read on the neighbouring periods together, so it does not follow the noise of
+            // each one.
+            let (mut weight, mut lean) = (0.0f32, 0.0f32);
+            for step in -2i32..=2 {
+                let level = sum[(place as i32 + step).rem_euclid(PLACES as i32) as usize];
+                weight += level;
+                lean += level * step as f32;
+            }
+            let exact = place as f32 + if weight > 0.0 { lean / weight } else { 0.0 };
+            let mut target = mark as f32 + (exact / PLACES as f32 - 0.5) * period;
+            // A pulse half a period away from its mark can be reached from either side. The side
+            // is the one that keeps the distance to the previous mark: otherwise two marks would
+            // land on the same pulse, or one pulse would be left out.
+            if let (Some(&previous), true) = (moved.last(), index > 0 && profiles[index - 1].is_some()) {
+                let expected = previous as f32 + (mark - marks[index - 1]) as f32;
+                if target - expected > 0.5 * period {
+                    target -= period;
+                } else if expected - target > 0.5 * period {
+                    target += period;
+                }
+            }
+            target.round().max(0.0) as usize
+        } else {
+            chosen = None;
+            mark
+        };
+        // Marks always move forward.
+        let after = moved.last().map_or(0, |&previous| previous + 1);
+        moved.push(target.max(after));
+    }
+    moved.into_iter().map(|mark| mark + start).collect()
 }
 
 /// Mixes the rendered groups into the original signal. Returns the full signal, channel by channel,

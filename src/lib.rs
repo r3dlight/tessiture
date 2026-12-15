@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod persist;
 pub mod scale;
 pub mod shift;
+pub mod tract;
 
 use capture::{AuditionPlayer, CaptureBuffer, Shared, MAX_CAPTURE_SECONDS};
 use nih_plug::prelude::*;

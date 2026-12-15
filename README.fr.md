@@ -289,9 +289,12 @@ l'hôte.
   deux sources différentes à gauche et à droite.
 - Le tampon de capture contient cinq minutes et occupe environ 58 Mo de mémoire par canal à 48 kHz.
 - La transposition a été mesurée sur des signaux de synthèse et sur deux prises d'une voix d'homme,
-  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, elle tient la hauteur et le niveau
-  jusqu'à une octave vers le grave. Vers une octave au-dessus, quelques pour cent des trames gardent
-  une trace de l'octave d'origine.
+  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, une octave plus bas, 93 à 95 % des
+  trames des notes sortent à la hauteur voulue, et les autres surtout aux débuts et aux fins de
+  notes, où aucune hauteur n'est lue. Le son garde un creux plus profond entre les impulsions de la
+  voix qu'une voix chantée à cette hauteur (environ 24 dB contre 13 dB) : une octave entière vers le
+  grave s'entend donc encore comme un traitement. Vers une octave au-dessus, quelques pour cent des
+  trames gardent une trace de l'octave d'origine.
 - La grille de tempo suppose un tempo et une mesure constants. Avec une automation de tempo, les
   lignes s'écartent de celles de l'hôte.
 - Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
@@ -313,6 +316,7 @@ l'hôte.
 | `src/i18n.rs` | Textes de l'interface, par langue. |
 | `src/grid.rs` | Grille de tempo de l'hôte : mesures, temps, divisions, ligne la plus proche. |
 | `src/shift.rs` | Transposition et décalage dans le temps des notes (TD-PSOLA), dérive et vibrato, mélange avec la prise. |
+| `src/tract.rs` | Prédiction linéaire : résonances de la voix séparées de son excitation, pour les grands intervalles vers le grave. |
 | `src/scale.rs` | Gammes et calage d'une hauteur sur une gamme. |
 | `src/persist.rs` | Sauvegarde de la prise et des corrections dans l'état du plugin. |
 | `src/lib.rs` | Le plugin : capture dans le thread audio, lancement de l'analyse en tâche de fond. |
@@ -370,6 +374,15 @@ anglais.
   et ramené à ce qu'il était. Quand une note descend, ses grains se retrouvent écartés les uns des
   autres. Ils sont alors laissés tels quels, en impulsions fenêtrées, au lieu d'être divisés par la
   somme des fenêtres, ce qui ferait réapparaître entre eux les périodes de la prise.
+- **Plus de trois demi-tons vers le grave.** Des grains de deux périodes posés à une octave d'écart
+  ne se recouvrent plus : la voix se tait entre deux impulsions et sonne comme un robot. Au-delà de
+  trois demi-tons vers le grave, la prise est donc séparée par prédiction linéaire (`src/tract.rs`)
+  en résonances de la bouche et de la gorge d'un côté, signal qui les excite de l'autre. La
+  prédiction est lissée sur 110 Hz, pour que les résonances ne s'accrochent pas aux harmoniques de
+  la note. Seule l'excitation est découpée en grains, avec les marques posées sur ses impulsions,
+  lues sur quelques périodes voisines. L'excitation reposée à la nouvelle hauteur repasse ensuite
+  dans les résonances de l'endroit d'où elle vient, qui continuent de sonner entre les impulsions
+  comme dans une voix.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.

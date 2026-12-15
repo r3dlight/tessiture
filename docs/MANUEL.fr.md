@@ -152,7 +152,7 @@ Un choix est grisé quand il emmènerait une note trop loin : une note ne s'élo
 octave et un demi-ton de sa hauteur d'origine. Les respirations et les consonnes sans hauteur
 restent telles quelles.
 
-Vers le grave, une octave entière tient bien. Vers l'aigu, une octave peut laisser par endroits une
+Vers le grave, une octave entière tient sa hauteur mais peut encore s'entendre comme un traitement. Vers l'aigu, une octave peut laisser par endroits une
 trace de l'octave d'origine (voir les limites connues).
 
 ## Dérive et vibrato
@@ -368,6 +368,7 @@ retours sont bienvenus.
   à gauche et à droite.
 - La vue d'ensemble montre la forme d'onde de la prise d'origine, pas celle des notes décalées.
 - Monter une note de près d'une octave peut laisser une trace de l'octave d'origine. Jusqu'à une
-  octave vers le grave, la hauteur et le niveau tiennent.
+  octave vers le grave, la hauteur et le niveau tiennent, mais une octave entière peut encore
+  s'entendre comme un traitement.
 - Le plugin est jeune, et la qualité de la correction a surtout été mesurée sur des sons de
   synthèse et sur une seule voix. Les retours sur d'autres voix sont les bienvenus.
