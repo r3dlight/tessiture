@@ -47,8 +47,11 @@ const SPARING_REACH_SECONDS: f32 = 0.25;
 const LEVEL_PERIODS: f32 = 3.0;
 /// Largest correction of the level of a retuned passage, as a ratio, up or down.
 const MAX_LEVEL_GAIN: f32 = 4.0;
-/// Maximum transposition, in semitones.
+/// Maximum transposition of a note moved by hand, in semitones.
 pub const MAX_SHIFT: f32 = 12.0;
+/// Largest shift a note can hold once the whole take is transposed: an octave, plus the correction
+/// of up to a semitone the note may already carry.
+pub const MAX_TOTAL_SHIFT: f32 = MAX_SHIFT + 1.0;
 /// Where the take is moved without being stretched, a grain that has no pitch recovers the distance
 /// to its exact place by up to this share of the period at each step: nothing is heard of it, and
 /// the grains are in place when the note starts.
@@ -608,7 +611,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
     let period_at = |sample: usize| analysis.sample_rate / midi_to_hz(read(&source, sample));
     let ratio_at = |sample: usize| {
         let semitones = read(&change, sample);
-        let ratio = 2.0f32.powf(semitones.clamp(-MAX_SHIFT - MAX_RESHAPE, MAX_SHIFT + MAX_RESHAPE) / 12.0);
+        let ratio = 2.0f32.powf(semitones.clamp(-MAX_TOTAL_SHIFT - MAX_RESHAPE, MAX_TOTAL_SHIFT + MAX_RESHAPE) / 12.0);
         (ratio, read(&retuned, sample))
     };
     let landing = Landing {

@@ -55,6 +55,8 @@ What has been verified so far:
 - Tooltip on each note with its name, its deviation in cents and its duration.
 - Notes can be moved with the mouse, by semitones or freely, up to an octave. One click corrects
   every note, and every change can be undone.
+- Transposition of the whole take, by an octave or a semitone up or down, keeping the corrections
+  of each note.
 - Snapping to a scale: chromatic, major, minor, harmonic minor, pentatonics, in any key.
 - Drift and vibrato control, note by note or for the whole take.
 - Splitting and merging notes, to fix a detection that got it wrong.
@@ -185,6 +187,7 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 | **Quantize** | Put the start of every note on the nearest line of the tempo grid, as far as the percentage next to it says |
 | **Undo** | Revert the last change |
 | **Original** | Listen to the take without the corrections, to compare |
+| **Transpose** | Move the whole take up or down by an octave or a semitone |
 
 **Scale.** The two lists on the left of the second bar choose the root and the scale. The notes of
 the scale are lighter in the grid, and every snap (drag, double-click, "Correct all") aims at those

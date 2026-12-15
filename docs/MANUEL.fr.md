@@ -48,7 +48,7 @@ Ce manuel décrit l'utilisation du plugin. Pour l'installer ou le compiler, voye
 
 De haut en bas :
 
-- **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Original**, l'état de la prise
+- **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Original**, **Transposer**, l'état de la prise
   (nombre de notes, durée), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
   langue (**FR** / **EN**).
 - **Barre d'édition.** La gamme (deux listes, tonique et type), **Tout corriger** pour la hauteur,
@@ -140,6 +140,20 @@ puisque la note s'entend alors à sa place dans le morceau.
 
 Une note peut être déplacée d'une octave au plus. La transposition conserve la durée de la note et
 son timbre, et la voix ne devient pas « nasillarde » en montant.
+
+### Transposer toute la prise
+
+Le bouton **Transposer** de la barre du haut ouvre un menu : **+1 octave**, **−1 octave**,
+**+1 demi-ton**, **−1 demi-ton**. Toutes les notes bougent ensemble, et chacune garde la correction
+qu'elle avait déjà. Chaque choix s'annule d'un clic sur **Annuler**, et plusieurs demi-tons
+s'obtiennent en rouvrant le menu.
+
+Un choix est grisé quand il emmènerait une note trop loin : une note ne s'éloigne pas de plus d'une
+octave et un demi-ton de sa hauteur d'origine. Les respirations et les consonnes sans hauteur
+restent telles quelles.
+
+Vers le grave, une octave entière tient bien. Vers l'aigu, une octave peut laisser par endroits une
+trace de l'octave d'origine (voir les limites connues).
 
 ## Dérive et vibrato
 

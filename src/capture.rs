@@ -4,7 +4,7 @@ use crate::analysis::{Analysis, Note};
 use crate::grid::Tempo;
 use crate::persist::{self, SavedTake};
 use crate::scale::Scale;
-use crate::shift::{self, NoteEdit, Segment, MAX_SHIFT, MAX_TIME_SHIFT};
+use crate::shift::{self, NoteEdit, Segment, MAX_TIME_SHIFT, MAX_TOTAL_SHIFT};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -505,7 +505,7 @@ impl Shared {
             let mut edits = self.edits.lock();
             for (shift, &saved_shift) in edits.shifts.iter_mut().zip(&saved.shifts) {
                 if saved_shift.is_finite() {
-                    *shift = saved_shift.clamp(-MAX_SHIFT, MAX_SHIFT);
+                    *shift = saved_shift.clamp(-MAX_TOTAL_SHIFT, MAX_TOTAL_SHIFT);
                 }
             }
             // Missing from projects saved before these settings existed.
@@ -700,7 +700,7 @@ impl Shared {
             let edits = self.edits.lock();
             let kept = edits.note(keep);
             let target = analysis.notes[keep].pitch + kept.shift;
-            let shift = (target - merged.pitch).clamp(-MAX_SHIFT, MAX_SHIFT);
+            let shift = (target - merged.pitch).clamp(-MAX_TOTAL_SHIFT, MAX_TOTAL_SHIFT);
             let replace = |values: &[f32], value: f32| -> Vec<f32> {
                 let mut values = values.to_vec();
                 if note + 1 < values.len() {
@@ -732,8 +732,32 @@ impl Shared {
 
     pub fn set_shift(&self, note: usize, semitones: f32) {
         if let Some(shift) = self.edits.lock().shifts.get_mut(note) {
-            *shift = semitones.clamp(-MAX_SHIFT, MAX_SHIFT);
+            *shift = semitones.clamp(-MAX_TOTAL_SHIFT, MAX_TOTAL_SHIFT);
         }
+    }
+
+    /// Whether the whole take can be moved by this many semitones: every note must stay within
+    /// reach, since they all move together or not at all.
+    pub fn can_transpose(&self, semitones: f32) -> bool {
+        let edits = self.edits.lock();
+        !edits.shifts.is_empty()
+            && edits
+                .shifts
+                .iter()
+                .all(|shift| (shift + semitones).abs() <= MAX_TOTAL_SHIFT + 1.0e-4)
+    }
+
+    /// Moves every note of the take by the same number of semitones, on top of the corrections
+    /// each one already has. Returns `false`, and changes nothing, if a note would go out of
+    /// reach.
+    pub fn transpose_all(&self, semitones: f32) -> bool {
+        if !semitones.is_finite() || !self.can_transpose(semitones) {
+            return false;
+        }
+        for shift in &mut self.edits.lock().shifts {
+            *shift += semitones;
+        }
+        true
     }
 
     /// Sets the share of drift and vibrato kept for a note (between 0 and 1).
@@ -752,7 +776,7 @@ impl Shared {
             // `strength` of the way from where the note is now to the note of the scale.
             let heard = note.pitch + *shift;
             let target = heard + (scale.snap(heard) - heard) * strength;
-            *shift = (target - note.pitch).clamp(-MAX_SHIFT, MAX_SHIFT);
+            *shift = (target - note.pitch).clamp(-MAX_TOTAL_SHIFT, MAX_TOTAL_SHIFT);
         }
     }
 
@@ -1094,7 +1118,63 @@ mod tests {
         assert!((analysis.notes[1].pitch + shifts[1] - 59.0).abs() < 0.05, "{shifts:?}");
 
         shared.set_shift(0, 40.0);
-        assert_eq!(shared.edits.lock().shifts[0], MAX_SHIFT);
+        assert_eq!(shared.edits.lock().shifts[0], MAX_TOTAL_SHIFT);
+    }
+
+    /// The whole take goes up or down an octave: every note keeps the correction it had, the
+    /// intervals stay, and the rendering is heard an octave away.
+    #[test]
+    fn the_whole_take_can_be_transposed() {
+        for octave in [12.0f32, -12.0] {
+            let shared = Shared::new();
+            let rate = 48_000.0;
+            let samples =
+                crate::analysis::synth_melody(rate, &[(57.3, 0.5, 0.1), (60.0, 0.5, 0.1), (64.0, 0.5, 0.1)], 0.0);
+            let buffer = Arc::new(CaptureBuffer::new(rate, 3.0));
+            samples.iter().for_each(|&sample| assert!(buffer.push(sample)));
+            *shared.capture.lock() = buffer;
+            shared.analyze_capture();
+            let analysis = shared.analysis.lock().clone().unwrap();
+            assert_eq!(analysis.notes.len(), 3);
+            // The first note is flat by a third of a semitone and was corrected.
+            let correction = 57.0 - analysis.notes[0].pitch;
+            shared.set_shift(0, correction);
+
+            shared.push_undo();
+            assert!(shared.can_transpose(octave));
+            assert!(shared.transpose_all(octave));
+            let shifts = shared.edits.lock().shifts.clone();
+            assert!((shifts[0] - (correction + octave)).abs() < 1.0e-5);
+            assert_eq!(shifts[1..], [octave, octave]);
+            // A second octave is out of reach: nothing moves, not even the notes that could.
+            assert!(!shared.can_transpose(octave));
+            assert!(!shared.transpose_all(octave));
+            assert_eq!(shared.edits.lock().shifts, shifts);
+            // Back the other way is always possible.
+            assert!(shared.can_transpose(-octave));
+
+            shared.render();
+            let playback = shared.playback.lock();
+            let mut output = samples.clone();
+            playback.process(0, &mut [&mut output[..]]);
+            drop(playback);
+            let heard = crate::analysis::analyze(&output, rate, 0);
+            assert_eq!(heard.notes.len(), 3, "{octave}");
+            for (note, expected) in heard.notes.iter().zip([57.0, 60.0, 64.0]) {
+                assert!(
+                    (note.pitch - (expected + octave)).abs() < 0.15,
+                    "{} instead of {}",
+                    note.pitch,
+                    expected + octave
+                );
+            }
+
+            shared.undo();
+            assert_eq!(shared.edits.lock().shifts, vec![correction, 0.0, 0.0]);
+        }
+        // Without a take there is nothing to transpose.
+        assert!(!Shared::new().can_transpose(1.0));
+        assert!(!Shared::new().transpose_all(f32::NAN));
     }
 
     #[test]

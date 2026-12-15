@@ -514,6 +514,32 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             shared.listen_original.store(!original, Ordering::Relaxed);
         }
 
+        // Transposition of the whole take: a menu of moves, each one a single undo step.
+        let has_notes = analysis.is_some_and(|analysis| !analysis.notes.is_empty());
+        let transpose =
+            button(ui, text.transpose, text.transpose_width, has_notes && !capturing).on_hover_text(text.transpose_tip);
+        let menu = ui.make_persistent_id("transpose");
+        if transpose.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(menu));
+        }
+        egui::popup_below_widget(ui, menu, &transpose, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_min_width(132.0);
+            ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+            for (label, semitones) in text.transpose_steps {
+                // A move that would take a note out of reach is not offered.
+                let possible = shared.can_transpose(semitones);
+                let item = ui.add_enabled(possible, egui::Button::new(RichText::new(label).size(13.0)));
+                if item.clicked() {
+                    shared.push_undo();
+                    shared.transpose_all(semitones);
+                    shared.discard_unchanged_undo();
+                    // The view follows the notes.
+                    state.view.p0 += semitones;
+                    state.render();
+                }
+            }
+        });
+
         ui.add_space(8.0);
         let (status, color) = if capturing {
             let seconds = shared.capture.lock().seconds();

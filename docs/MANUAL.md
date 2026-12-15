@@ -47,7 +47,7 @@ This manual covers how to use the plugin. To install it, or to build it, see the
 
 From top to bottom:
 
-- **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, the state of the take (number of
+- **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, **Transpose**, the state of the take (number of
   notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
 - **Edit bar.** The scale (two lists, root and type), **Correct all** for pitch, **Quantize** for
@@ -134,6 +134,19 @@ and so does starting the transport, since the note is then heard in its place in
 
 A note can be moved by one octave at most. Transposition keeps the note's length and its timbre, so
 the voice does not turn "chipmunk" as it goes up.
+
+### Transposing the whole take
+
+The **Transpose** button of the top bar opens a menu: **+1 octave**, **−1 octave**,
+**+1 semitone**, **−1 semitone**. Every note moves together, and each one keeps the correction it
+already had. Each choice is undone with one click on **Undo**, and several semitones are reached by
+opening the menu again.
+
+A choice is greyed out when it would take a note too far: a note never goes further than an octave
+and a semitone from its original pitch. Breaths and unpitched consonants stay as they are.
+
+Downwards, a full octave holds well. Upwards, an octave may leave a trace of the original octave
+here and there (see the known limits).
 
 ## Drift and vibrato
 

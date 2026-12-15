@@ -56,6 +56,8 @@ Ce qui a été vérifié à ce stade :
 - Infobulle sur chaque note avec son nom, son écart en cents et sa durée.
 - Déplacement des notes à la souris, par demi-tons ou librement, jusqu'à une octave. Un clic corrige
   toutes les notes, et chaque modification peut être annulée.
+- Transposition de toute la prise, d'une octave ou d'un demi-ton vers le haut ou vers le bas, en
+  gardant les corrections de chaque note.
 - Calage sur une gamme : chromatique, majeure, mineure, mineure harmonique, pentatoniques, dans
   n'importe quelle tonalité.
 - Réglage de la dérive et du vibrato, note par note ou pour toute la prise.
@@ -191,6 +193,7 @@ l'apparence se règle dans `docs/manual.css`).
 | **Tout caler** | Poser le début de chaque note sur la ligne la plus proche de la grille de tempo, dans la mesure fixée par le pourcentage voisin |
 | **Annuler** | Revenir sur la dernière modification |
 | **Original** | Écouter la prise sans les corrections, pour comparer |
+| **Transposer** | Monter ou descendre toute la prise d'une octave ou d'un demi-ton |
 
 **Gamme.** Les deux listes à gauche de la deuxième barre choisissent la tonique et la gamme. Les
 notes de la gamme sont éclaircies dans la grille, et tout calage (glisser, double-clic, « Tout

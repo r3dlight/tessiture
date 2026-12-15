@@ -1,5 +1,8 @@
 //! Offline check of a recording: analyses a WAV file, shifts every note onto a tempo grid and
-//! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav]
+//! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav] [semitones]
+//!
+//! With `semitones`, the whole take is transposed instead of being put on the grid, and the pitch
+//! heard in the result is compared with the take's.
 use std::{env, fs};
 use tessiture::analysis::analyze_channels;
 use tessiture::capture::quantize_offsets;
@@ -127,10 +130,22 @@ fn main() {
     };
     let step = 0.25;
     let offsets = quantize_offsets(&analysis, &vec![0.0; analysis.notes.len()], grid, step, 1.0);
-    let edits: Vec<NoteEdit> = offsets
-        .iter()
-        .map(|&time| NoteEdit { time, ..NoteEdit::NONE })
-        .collect();
+    let transpose: Option<f32> = args
+        .get(4)
+        .map(|semitones| semitones.parse().expect("semitones must be a number"));
+    let edits: Vec<NoteEdit> = match transpose {
+        Some(shift) => vec![
+            NoteEdit {
+                shift,
+                ..NoteEdit::NONE
+            };
+            analysis.notes.len()
+        ],
+        None => offsets
+            .iter()
+            .map(|&time| NoteEdit { time, ..NoteEdit::NONE })
+            .collect(),
+    };
     let plan = shift::plan(&analysis, &edits);
     println!("{} groups", plan.groups.len());
     for (index, note) in analysis.notes.iter().enumerate() {
@@ -168,5 +183,20 @@ fn main() {
         }
         write_wav(path, &out, rate);
         println!("written {path}");
+        if let Some(shift) = transpose {
+            // What the analysis hears in the result, against what it heard in the take.
+            let heard = analyze_channels(out, rate, 0);
+            let median = |notes: &[tessiture::analysis::Note]| {
+                let mut pitches: Vec<f32> = notes.iter().map(|note| note.pitch).collect();
+                pitches.sort_by(f32::total_cmp);
+                pitches.get(pitches.len() / 2).copied().unwrap_or(f32::NAN)
+            };
+            println!(
+                "transposed by {shift:+} semitones: {} notes heard for {} in the take, median pitch moved by {:+.2} semitones",
+                heard.notes.len(),
+                analysis.notes.len(),
+                median(&heard.notes) - median(&analysis.notes)
+            );
+        }
     }
 }
