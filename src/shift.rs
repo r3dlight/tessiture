@@ -58,10 +58,10 @@ pub const MAX_TOTAL_SHIFT: f32 = MAX_SHIFT + 1.0;
 /// instead, and its resonances are put back afterwards. See [`crate::tract`].
 const TRACT_BELOW: f32 = 0.841;
 /// How much of the way the resonances follow the pitch below that ratio, in the exponent: an octave
-/// down, they come 15 % lower. A voice that sings an octave lower comes from a longer throat; with
+/// down, they come 25 % lower. A voice that sings an octave lower comes from a longer throat; with
 /// the resonances left where they were, it is a small throat with slow vocal folds that is heard,
 /// which sounds like a hoarse old voice.
-const TIMBRE_FOLLOWS: f32 = 0.3126;
+const TIMBRE_FOLLOWS: f32 = 0.553;
 /// Where the take is moved without being stretched, a grain that has no pitch recovers the distance
 /// to its exact place by up to this share of the period at each step: nothing is heard of it, and
 /// the grains are in place when the note starts.
@@ -726,7 +726,111 @@ struct Grains {
     /// Set where the pitch goes far down: the resonances of the passage, and for each sample the
     /// position of the take whose resonances are heard there, and what their frequencies are
     /// multiplied by.
-    tract: Option<(Tract, Timbre)>,
+    tract: Option<(Tract, Timbre, Breath)>,
+}
+
+/// The breath of a voice: what its excitation holds besides the pulses that come back period after
+/// period. Laid further apart with the pulses, it would be heard in bursts at the new pitch; it is
+/// laid on its own instead, as steadily as it was.
+struct Breath {
+    /// The pitch marks of the passage, and for each whether the voice is steady around it: only
+    /// there can a period be told from the next.
+    marks: Vec<usize>,
+    steady: Vec<bool>,
+    /// For each sample of the stretch the resonances were estimated over, the share of the breath
+    /// that is told apart.
+    share: Vec<f32>,
+    /// For each sample of the passage, the position of the take heard there.
+    origin: Vec<f64>,
+    seed: u32,
+}
+
+/// Half the length of the grains the breath is laid in.
+const BREATH_GRAIN: usize = 64;
+
+impl Breath {
+    /// Takes the breath out of an excitation that starts at sample `start` of the take, and
+    /// returns it. What comes back in each period is the mean of three periods in a row; the
+    /// breath is what a period holds besides.
+    fn split(&self, excitation: &mut [f32], start: usize) -> Vec<f32> {
+        let mut noise = vec![0.0f32; excitation.len()];
+        let read = |position: isize| -> f32 {
+            let local = position - start as isize;
+            if local >= 0 && (local as usize) < excitation.len() {
+                excitation[local as usize]
+            } else {
+                0.0
+            }
+        };
+        // The mean period around mark `index`, read `offset` samples from the mark.
+        let mean = |index: usize, offset: isize| -> f32 {
+            (index - 1..=index + 1)
+                .map(|near| read(self.marks[near] as isize + offset))
+                .sum::<f32>()
+                / 3.0
+        };
+        for index in 0..self.marks.len().saturating_sub(1) {
+            if !(self.steady[index] && self.steady[index + 1]) {
+                continue;
+            }
+            let (a, b) = (self.marks[index], self.marks[index + 1]);
+            for position in a..b {
+                if position < start || position - start >= noise.len() {
+                    continue;
+                }
+                let along = (position - a) as f32 / (b - a) as f32;
+                let later = 0.5 - 0.5 * (std::f32::consts::PI * along).cos();
+                let periodic = (1.0 - later) * mean(index, (position - a) as isize)
+                    + later * mean(index + 1, position as isize - b as isize);
+                let local = position - start;
+                noise[local] = (excitation[local] - periodic) * self.share[local.min(self.share.len() - 1)];
+            }
+        }
+        for (sample, noise) in excitation.iter_mut().zip(&noise) {
+            *sample -= noise;
+        }
+        noise
+    }
+
+    /// Adds the breath to the excitation laid for the passage. It is laid in short grains,
+    /// each taken a little before or after its place: what is left in it of the periods of the
+    /// take is not heard as a pitch any more.
+    fn lay(&self, noise: &[f32], start: usize, laid: &mut [f32]) {
+        let length = laid.len().min(self.origin.len());
+        if length == 0 {
+            return;
+        }
+        let half = BREATH_GRAIN as isize;
+        let mut random = self.seed;
+        let mut nearest = 0;
+        let mut centre = 0;
+        while centre < length + BREATH_GRAIN {
+            let source = self.origin[centre.min(length - 1)] + (centre as f64 - centre.min(length - 1) as f64);
+            while nearest + 1 < self.marks.len() && (self.marks[nearest + 1] as f64) < source {
+                nearest += 1;
+            }
+            let period = if nearest + 1 < self.marks.len() {
+                (self.marks[nearest + 1] - self.marks[nearest]) as f32
+            } else {
+                0.0
+            };
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let draw = (random >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            let taken = (source + (SCATTER_PERIODS * period * draw) as f64).round() as isize - start as isize;
+            for k in -half..half {
+                let at = centre as isize + k;
+                let read = taken + k;
+                if at < 0 || at as usize >= length || read < 0 || read as usize >= noise.len() {
+                    continue;
+                }
+                // Grains unrelated to each other add up in power: with this window the power
+                // stays what it was.
+                let window = (std::f32::consts::FRAC_PI_2 * k as f32 / half as f32).cos();
+                laid[at as usize] += window * noise[read as usize];
+            }
+            centre += BREATH_GRAIN;
+        }
+    }
 }
 
 impl Grains {
@@ -743,7 +847,7 @@ impl Grains {
 
     /// The transposed passage of a channel, before any gain.
     fn shifted(&self, samples: &[f32]) -> Vec<f32> {
-        let Some((tract, timbre)) = &self.tract else {
+        let Some((tract, timbre, breath)) = &self.tract else {
             return self.overlap(&|i| {
                 if i >= 0 && (i as usize) < samples.len() {
                     samples[i as usize]
@@ -754,15 +858,20 @@ impl Grains {
         };
         // Far down, the grains are cut out of the excitation, and the resonances put back on the
         // result: each pulse rings on its own, however far the next one is.
-        let excitation = tract.excitation(samples);
+        let mut excitation = tract.excitation(samples);
         let start = tract.start as isize;
-        let laid = self.overlap(&|i| {
+        // The breath of the voice is taken out first and laid on its own: cut into grains with the
+        // pulses, it would stop between two of them, and a voice that falls silent between its
+        // pulses buzzes like a machine.
+        let noise = breath.split(&mut excitation, tract.start);
+        let mut laid = self.overlap(&|i| {
             if i >= start && ((i - start) as usize) < excitation.len() {
                 excitation[(i - start) as usize]
             } else {
                 0.0
             }
         });
+        breath.lay(&noise, tract.start, &mut laid);
         tract.resonate(&laid, self.from, timbre, samples)
     }
 
@@ -1007,8 +1116,47 @@ fn place_grains(
                     coarse[i / STEP] + (coarse[i / STEP + 1] - coarse[i / STEP]) * share
                 })
                 .collect();
+            // How much of the breath is told apart from the pulses, at each sample of the take:
+            // all of it where the pitch goes far down, none of it where the take is left alone.
+            let coarse: Vec<f32> = (0..(tract.end - tract.start) / STEP + 2)
+                .map(|step| {
+                    let (ratio, edited) = ratio_at(tract.start + step * STEP);
+                    edited * ((1.0 - ratio) / (1.0 - TRACT_BELOW)).clamp(0.0, 1.0)
+                })
+                .collect();
+            let share = (0..tract.end - tract.start)
+                .map(|i| {
+                    let along = (i % STEP) as f32 / STEP as f32;
+                    coarse[i / STEP] + (coarse[i / STEP + 1] - coarse[i / STEP]) * along
+                })
+                .collect();
+            let steady = (0..marks.len())
+                .map(|index| {
+                    index > 0
+                        && index + 1 < marks.len()
+                        && (index - 1..=index + 1).all(|near| voiced_at(marks[near]))
+                        && {
+                            let period = period_at(marks[index]).max(2.0);
+                            let (before, after) = (
+                                (marks[index] - marks[index - 1]) as f32,
+                                (marks[index + 1] - marks[index]) as f32,
+                            );
+                            before > 0.6 * period
+                                && before < 1.6 * period
+                                && after > 0.6 * period
+                                && after < 1.6 * period
+                        }
+                })
+                .collect();
+            let breath = Breath {
+                marks: marks.clone(),
+                steady,
+                share,
+                origin: origin.clone(),
+                seed: from as u32 ^ 0x51ED_270B,
+            };
             let timbre = tract.timbre(origin, timbre);
-            (tract, timbre)
+            (tract, timbre, breath)
         }),
     };
     grains.gain = level_gain(&grains, samples, source_of, &retuned);
