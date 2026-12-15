@@ -745,6 +745,10 @@ struct Breath {
     seed: u32,
 }
 
+/// What the breath is multiplied by when it is laid back. Left at its own level under pulses that
+/// come half as often, it is too faint for the voice to stop sounding like a machine on held
+/// notes; this is the amount preferred by ear on a real take.
+const BREATH_GAIN: f32 = 1.8;
 /// Half the length of the grains the breath is laid in.
 const BREATH_GRAIN: usize = 64;
 
@@ -826,7 +830,7 @@ impl Breath {
                 // Grains unrelated to each other add up in power: with this window the power
                 // stays what it was.
                 let window = (std::f32::consts::FRAC_PI_2 * k as f32 / half as f32).cos();
-                laid[at as usize] += window * noise[read as usize];
+                laid[at as usize] += BREATH_GAIN * window * noise[read as usize];
             }
             centre += BREATH_GRAIN;
         }

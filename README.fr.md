@@ -289,7 +289,7 @@ l'hôte.
   deux sources différentes à gauche et à droite.
 - Le tampon de capture contient cinq minutes et occupe environ 58 Mo de mémoire par canal à 48 kHz.
 - La transposition a été mesurée sur des signaux de synthèse et sur deux prises d'une voix d'homme,
-  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, une octave plus bas, 87 à 94 % des
+  pas jugée à l'oreille sur beaucoup de voix. Sur ces prises, une octave plus bas, 81 à 90 % des
   trames des notes sortent à la hauteur voulue, et les autres surtout aux débuts et aux fins de
   notes, où aucune hauteur n'est lue. Le son garde un creux plus profond entre les impulsions de la
   voix qu'une voix chantée à cette hauteur (environ 21 dB contre 13 dB) : une octave entière vers le
@@ -391,7 +391,8 @@ anglais.
   l'excitation (la moyenne de trois périodes de suite) est donc séparé du reste. Seule cette part
   est reposée à la nouvelle hauteur ; le reste, le souffle, est posé à part en grains courts pris
   un peu avant ou après leur place, pour que ce qu'il garde des périodes de la prise ne s'entende
-  pas comme une hauteur.
+  pas comme une hauteur. Il est posé 1,8 fois plus fort qu'il n'était, la dose préférée à l'oreille
+  sur une vraie prise.
 - **Timbre d'une voix très descendue.** Une voix qui chante une octave plus bas vient d'une gorge
   plus longue. Avec les résonances laissées en place, on entend une petite gorge aux cordes vocales
   lentes, c'est-à-dire une vieille voix rauque. Au-delà de trois demi-tons vers le grave, les
