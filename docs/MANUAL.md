@@ -61,7 +61,7 @@ From top to bottom:
 - **Help bar.** The colour legend on the left, and on the right the pointer position or a reminder
   of the available gestures.
 
-Resize the window from its bottom-right corner.
+Resize the window by dragging the grip of three rows of dots in its bottom-right corner; the pointer turns into a double arrow there. The borders of the host's window do not resize it. The size you choose is saved with the project.
 
 ## Capturing a take
 

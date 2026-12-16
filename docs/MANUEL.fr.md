@@ -62,7 +62,7 @@ De haut en bas :
 - **Barre d'aide.** La légende des couleurs à gauche et, à droite, la position du pointeur ou le
   rappel des gestes possibles.
 
-La fenêtre se redimensionne par son coin inférieur droit.
+La fenêtre se redimensionne en glissant la poignée à trois rangées de points de son coin inférieur droit ; le pointeur y prend la forme d'une double flèche. Les bords de la fenêtre de l'hôte, eux, ne la redimensionnent pas. La taille choisie est enregistrée avec le projet.
 
 ## Capturer une prise
 

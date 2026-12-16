@@ -109,10 +109,18 @@ impl Default for Tessiture {
             },
             _ => scale::Scale::default(),
         };
+        // TESSITURE_SIZE=1400x900 opens the window at another size, to check the layout there.
+        let (width, height) = std::env::var("TESSITURE_SIZE")
+            .ok()
+            .and_then(|size| {
+                let (width, height) = size.split_once('x')?;
+                Some((width.parse().ok()?, height.parse().ok()?))
+            })
+            .unwrap_or((940, 600));
         let capture = shared.capture.lock().clone();
         Self {
             params: Arc::new(TessitureParams {
-                editor_state: EguiState::from_size(940, 600),
+                editor_state: EguiState::from_size(width, height),
                 language: Arc::default(),
                 scale: Arc::new(parking_lot::RwLock::new(demo_scale)),
                 take: persist::TakeState(shared.clone()),

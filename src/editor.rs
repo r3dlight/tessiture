@@ -9,7 +9,7 @@ use crate::shift::{self, NoteEdit, TimeMap, MAX_SHIFT, MAX_TIME_SHIFT, MAX_TONE}
 use crate::{Task, Tessiture, TessitureParams, REVISIONS};
 use nih_plug::prelude::{AsyncExecutor, Editor};
 use nih_plug_egui::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke,
+    self, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2,
 };
 use nih_plug_egui::resizable_window::ResizableWindow;
 use nih_plug_egui::{create_egui_editor, EguiState};
@@ -24,6 +24,10 @@ const GUTTER: f32 = 52.0;
 const RULER: f32 = 22.0;
 const OVERVIEW: f32 = 46.0;
 const HINTS: f32 = 24.0;
+/// Side of the corner that is dragged to resize the window.
+const GRIP: f32 = 22.0;
+/// The window is never made smaller than this.
+const MIN_SIZE: Vec2 = vec2(940.0, 420.0);
 
 const PANEL: Color32 = Color32::from_rgb(30, 32, 38);
 const BACKGROUND: Color32 = Color32::from_rgb(22, 24, 29);
@@ -438,37 +442,9 @@ pub fn create(
             scale,
             params,
         ),
-        |ctx, _| {
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = PANEL;
-            visuals.window_fill = Color32::from_rgb(38, 41, 50);
-            visuals.slider_trailing_fill = true;
-            visuals.selection.bg_fill = Color32::from_rgb(62, 128, 172);
-            visuals.selection.stroke = stroke(1.0, TEXT);
-            let radius = egui::CornerRadius::same(6);
-            visuals.widgets.inactive.weak_bg_fill = BUTTON;
-            visuals.widgets.inactive.bg_fill = BUTTON;
-            visuals.widgets.hovered.weak_bg_fill = BUTTON_HOVER;
-            visuals.widgets.hovered.bg_fill = BUTTON_HOVER;
-            visuals.widgets.active.weak_bg_fill = BUTTON_HOVER;
-            visuals.widgets.open.weak_bg_fill = BUTTON_HOVER;
-            for widget in [
-                &mut visuals.widgets.inactive,
-                &mut visuals.widgets.hovered,
-                &mut visuals.widgets.active,
-                &mut visuals.widgets.open,
-            ] {
-                widget.corner_radius = radius;
-                widget.bg_stroke = Stroke::NONE;
-                widget.fg_stroke.color = TEXT;
-            }
-            ctx.set_visuals(visuals);
-            ctx.style_mut(|style| style.spacing.interact_size.y = 26.0);
-        },
+        |ctx, _| theme(ctx),
         move |ctx, setter, state| {
-            ResizableWindow::new("tessiture")
-                .min_size(vec2(940.0, 420.0))
-                .show(ctx, window_state.as_ref(), |ui| frame(ui, state));
+            window(ctx, window_state.as_ref(), state);
             // The host does not know that the take and the corrections are part of the plugin
             // state: a hidden parameter is bumped so that it considers the project modified.
             if state.changed.swap(false, Ordering::Relaxed) {
@@ -481,6 +457,73 @@ pub fn create(
             ctx.request_repaint();
         },
     )
+}
+
+/// The colours and sizes of the interface.
+fn theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = PANEL;
+    visuals.window_fill = Color32::from_rgb(38, 41, 50);
+    visuals.slider_trailing_fill = true;
+    visuals.resize_corner_size = GRIP;
+    visuals.selection.bg_fill = Color32::from_rgb(62, 128, 172);
+    visuals.selection.stroke = stroke(1.0, TEXT);
+    let radius = egui::CornerRadius::same(6);
+    visuals.widgets.inactive.weak_bg_fill = BUTTON;
+    visuals.widgets.inactive.bg_fill = BUTTON;
+    visuals.widgets.hovered.weak_bg_fill = BUTTON_HOVER;
+    visuals.widgets.hovered.bg_fill = BUTTON_HOVER;
+    visuals.widgets.active.weak_bg_fill = BUTTON_HOVER;
+    visuals.widgets.open.weak_bg_fill = BUTTON_HOVER;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = radius;
+        widget.bg_stroke = Stroke::NONE;
+        widget.fg_stroke.color = TEXT;
+    }
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|style| style.spacing.interact_size.y = 26.0);
+}
+
+/// The interface in a window that is resized by dragging its bottom right corner. The host is
+/// asked for the new size: its own window borders cannot resize a plugin built on nih-plug.
+fn window(context: &egui::Context, egui_state: &EguiState, state: &mut State) {
+    ResizableWindow::new("tessiture")
+        .min_size(MIN_SIZE)
+        .show(context, egui_state, |ui| {
+            frame(ui, state);
+            // The corner draws its own grip in `frame`: the stock lines are silenced.
+            let widgets = &mut ui.style_mut().visuals.widgets;
+            for widget in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+                widget.fg_stroke = Stroke::NONE;
+            }
+        });
+}
+
+/// The corner that is dragged to resize the window.
+fn grip_rect(full: Rect) -> Rect {
+    Rect::from_min_max(full.max - Vec2::splat(GRIP), full.max)
+}
+
+/// Draws the resizing grip: a triangle of dots in the corner, brighter under the pointer.
+fn grip(ui: &egui::Ui, rect: Rect, hovered: bool) {
+    let painter = ui.painter_at(rect);
+    let color = if hovered { TEXT } else { TEXT_DIM };
+    let step = 5.0;
+    // The dots fill the triangle against the corner: three along the bottom, one at the top.
+    for across in 0..3 {
+        for up in 0..3 - across {
+            let from_corner = vec2(6.0 + across as f32 * step, 6.0 + up as f32 * step);
+            painter.circle_filled(rect.max - from_corner, 1.5, color);
+        }
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
 }
 
 /// Draws the whole interface for one frame, and acts on what the user did since the last one.
@@ -508,7 +551,19 @@ fn frame(ui: &mut egui::Ui, state: &mut State) {
     shape_bar(ui, shape_rect, state, analysis.as_deref());
     let cursor = piano_roll(ui, roll_rect, state, analysis.clone());
     overview(ui, overview_rect, state, analysis.as_deref());
+    let corner = grip_rect(full);
+    let resizing = ui.rect_contains_pointer(corner) && !no_hover();
+    if resizing {
+        state.hint = Some(state.text.resize_hint);
+    }
     hints(ui, hints_rect, cursor, state.hint, state.text);
+    grip(ui, corner, resizing);
+}
+
+/// TESSITURE_NO_HOVER=1 ignores hovering, for screenshots without a pointer.
+fn no_hover() -> bool {
+    static NO_HOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NO_HOVER.get_or_init(|| std::env::var_os("TESSITURE_NO_HOVER").is_some())
 }
 
 /// The logo: a note of the piano roll, from the "in tune" green to the blue of the playhead,
@@ -1149,9 +1204,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         state.drag = None;
     }
     let view = state.view;
-    // TESSITURE_NO_HOVER=1 ignores hovering, for screenshots without a pointer.
-    static NO_HOVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let no_hover = *NO_HOVER.get_or_init(|| std::env::var_os("TESSITURE_NO_HOVER").is_some());
+    let no_hover = no_hover();
     let pointer = response.hover_pos().filter(|p| area.contains(*p) && !no_hover);
     let cursor = pointer.map(|p| (view.time_at(area, p.x), view.pitch_at(area, p.y)));
 
@@ -2247,6 +2300,10 @@ mod tests {
         renders: usize,
         player: AuditionPlayer,
         time: f64,
+        /// The pointer shape asked for by the last frame.
+        cursor: egui::CursorIcon,
+        /// The interface is drawn in its resizable window, as in a host, when this is set.
+        window: Option<Arc<EguiState>>,
     }
 
     impl Rig {
@@ -2273,6 +2330,8 @@ mod tests {
                 renders: 0,
                 player: AuditionPlayer::default(),
                 time: 0.0,
+                cursor: egui::CursorIcon::Default,
+                window: None,
             };
             // The first frames lay the interface out: a pointer only finds what was drawn before.
             rig.frame(Vec::new());
@@ -2295,11 +2354,16 @@ mod tests {
             };
             self.time += 1.0 / 60.0;
             let state = &mut self.state;
-            let _ = self.context.run(input, |context| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(context, |ui| frame(ui, state));
+            let egui_state = self.window.clone();
+            let output = self.context.run(input, |context| match &egui_state {
+                Some(egui_state) => window(context, egui_state, state),
+                None => {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(context, |ui| frame(ui, state));
+                }
             });
+            self.cursor = output.platform_output.cursor_icon;
             for task in std::mem::take(&mut *self.tasks.lock()) {
                 match task {
                     Task::Analyze => {}
@@ -2575,5 +2639,46 @@ mod tests {
         rig.frame(Vec::new());
         assert_eq!(rig.state.shared.edits.lock().timbre, vec![1.0; notes]);
         assert_eq!(rig.renders, 0);
+    }
+
+    #[test]
+    fn the_window_is_resized_by_its_corner() {
+        // The size the interface last asked the host for, read from the state's debug form: the
+        // request itself is private to nih-plug.
+        fn asked(state: &EguiState) -> String {
+            let text = format!("{state:?}");
+            let from = text.find("requested_size").expect("no request in the state");
+            text[from..].to_owned()
+        }
+
+        let mut rig = Rig::new(|_| {});
+        let egui_state = EguiState::from_size(940, 600);
+        rig.window = Some(egui_state.clone());
+        theme(&rig.context);
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        assert!(asked(&egui_state).contains("None"), "{}", asked(&egui_state));
+
+        // The corner shows that it resizes, and says so.
+        let corner = pos2(940.0 - GRIP / 2.0, 600.0 - GRIP / 2.0);
+        rig.frame(vec![egui::Event::PointerMoved(corner)]);
+        rig.frame(Vec::new());
+        assert_eq!(rig.cursor, egui::CursorIcon::ResizeNwSe);
+        assert_eq!(rig.state.hint, Some(rig.state.text.resize_hint));
+
+        // Dragged outwards, it asks for a window that much larger.
+        rig.drag(corner, corner + vec2(200.0, 120.0));
+        assert!(asked(&egui_state).contains("(1140, 720)"), "{}", asked(&egui_state));
+
+        // Dragged far inwards, it stops at the smallest size the interface fits in.
+        rig.frame(vec![egui::Event::PointerMoved(pos2(300.0, 200.0))]);
+        assert!(asked(&egui_state).contains("(940, 420)"), "{}", asked(&egui_state));
+        rig.button(pos2(300.0, 200.0), false);
+
+        // Elsewhere the pointer keeps its usual shape.
+        rig.frame(vec![egui::Event::PointerMoved(pos2(500.0, 590.0))]);
+        rig.frame(Vec::new());
+        assert_ne!(rig.cursor, egui::CursorIcon::ResizeNwSe);
+        assert_ne!(rig.state.hint, Some(rig.state.text.resize_hint));
     }
 }

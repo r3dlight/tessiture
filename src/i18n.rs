@@ -115,6 +115,7 @@ pub struct Strings {
     pub listen_stop_tip: &'static str,
     pub listen_host_tip: &'static str,
     pub ruler_hint: &'static str,
+    pub resize_hint: &'static str,
     pub ruler_host_hint: &'static str,
 
     pub capturing: &'static str,
@@ -212,6 +213,7 @@ static FR: Strings = Strings {
     listen_tip: "Jouer la prise depuis le curseur, sans lancer la lecture de l'hôte.\nLe curseur se place en cliquant ou en glissant dans la règle du haut ; un double-clic dans la règle lance l'écoute de cet endroit.",
     listen_stop_tip: "Arrêter l'écoute ; le curseur reste où il est.\nGlisser le curseur dans la règle pendant l'écoute revient en arrière ou saute en avant.",
     listen_host_tip: "L'hôte est en lecture : le curseur suit sa tête de lecture.\nArrêtez la lecture de l'hôte pour écouter depuis le plugin.",
+    resize_hint: "Glisser ce coin pour redimensionner la fenêtre",
     ruler_hint: "Règle : cliquer ou glisser place le curseur  ·  double-clic : écouter d'ici",
     ruler_host_hint: "L'hôte est en lecture : le curseur suit sa tête de lecture",
 
@@ -312,6 +314,7 @@ static EN: Strings = Strings {
     listen_tip: "Play the take from the cursor, without starting the host's playback.\nClick or drag in the ruler at the top to place the cursor; a double-click in the ruler plays from there.",
     listen_stop_tip: "Stop listening; the cursor stays where it is.\nDrag the cursor in the ruler while listening to go back or jump ahead.",
     listen_host_tip: "The host is playing: the cursor follows its playhead.\nStop the host's playback to listen from the plugin.",
+    resize_hint: "Drag this corner to resize the window",
     ruler_hint: "Ruler: click or drag to place the cursor  ·  double-click: listen from here",
     ruler_host_hint: "The host is playing: the cursor follows its playhead",
 
