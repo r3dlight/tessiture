@@ -4,7 +4,7 @@ use crate::analysis::{Analysis, Note};
 use crate::grid::Tempo;
 use crate::persist::{self, SavedTake};
 use crate::scale::Scale;
-use crate::shift::{self, NoteEdit, Segment, MAX_TIME_SHIFT, MAX_TOTAL_SHIFT};
+use crate::shift::{self, NoteEdit, Segment, MAX_TIME_SHIFT, MAX_TONE, MAX_TOTAL_SHIFT};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -132,6 +132,9 @@ pub struct Edits {
     pub vibrato: Vec<f32>,
     /// Time offset of each note, in seconds.
     pub time: Vec<f32>,
+    /// Timbre and breath settings of each note (1 = as tuned by ear); see [`NoteEdit`].
+    pub timbre: Vec<f32>,
+    pub breath: Vec<f32>,
     /// Previous states, for undo.
     undo: Vec<Snapshot>,
 }
@@ -144,6 +147,8 @@ struct Snapshot {
     drift: Vec<f32>,
     vibrato: Vec<f32>,
     time: Vec<f32>,
+    timbre: Vec<f32>,
+    breath: Vec<f32>,
 }
 
 /// Shortest note a split may leave, in seconds.
@@ -158,6 +163,8 @@ impl Edits {
             drift: vec![1.0; notes],
             vibrato: vec![1.0; notes],
             time: vec![0.0; notes],
+            timbre: vec![1.0; notes],
+            breath: vec![1.0; notes],
             undo: Vec::new(),
         }
     }
@@ -169,6 +176,8 @@ impl Edits {
             drift: self.drift.clone(),
             vibrato: self.vibrato.clone(),
             time: self.time.clone(),
+            timbre: self.timbre.clone(),
+            breath: self.breath.clone(),
         }
     }
 
@@ -183,6 +192,8 @@ impl Edits {
             drift: self.drift.get(index).copied().unwrap_or(1.0),
             vibrato: self.vibrato.get(index).copied().unwrap_or(1.0),
             time: self.time.get(index).copied().unwrap_or(0.0),
+            timbre: self.timbre.get(index).copied().unwrap_or(1.0),
+            breath: self.breath.get(index).copied().unwrap_or(1.0),
         }
     }
 
@@ -457,6 +468,8 @@ impl Shared {
             drift,
             vibrato,
             time,
+            timbre,
+            breath,
             ..
         } = self.edits.lock().snapshot(&[]);
         SavedTake {
@@ -469,6 +482,8 @@ impl Shared {
             drift,
             vibrato,
             time,
+            timbre,
+            breath,
         }
     }
 
@@ -525,6 +540,16 @@ impl Shared {
                     .iter()
                     .map(|offset| offset.clamp(-MAX_TIME_SHIFT, MAX_TIME_SHIFT))
                     .collect();
+            }
+            let tones = |saved: &[f32]| -> Option<Vec<f32>> {
+                (saved.len() == notes && saved.iter().all(|amount| amount.is_finite()))
+                    .then(|| saved.iter().map(|amount| amount.clamp(0.0, MAX_TONE)).collect())
+            };
+            if let Some(timbre) = tones(&saved.timbre) {
+                edits.timbre = timbre;
+            }
+            if let Some(breath) = tones(&saved.breath) {
+                edits.breath = breath;
             }
         }
         self.render();
@@ -586,27 +611,21 @@ impl Shared {
         let Some(previous) = self.edits.lock().undo.pop() else {
             return;
         };
-        self.set_notes(
-            &analysis,
-            previous.notes,
-            previous.shifts,
-            previous.drift,
-            previous.vibrato,
-            previous.time,
-        );
+        self.set_notes(&analysis, previous);
     }
 
     /// Replaces the segmentation into notes and the edits that go with it, without touching the
     /// undo history.
-    fn set_notes(
-        &self,
-        analysis: &Analysis,
-        notes: Vec<Note>,
-        shifts: Vec<f32>,
-        drift: Vec<f32>,
-        vibrato: Vec<f32>,
-        time: Vec<f32>,
-    ) {
+    fn set_notes(&self, analysis: &Analysis, state: Snapshot) {
+        let Snapshot {
+            notes,
+            shifts,
+            drift,
+            vibrato,
+            time,
+            timbre,
+            breath,
+        } = state;
         if notes != analysis.notes {
             *self.analysis.lock() = Some(Arc::new(analysis.with_notes(notes)));
             // The note indices changed: the groups already rendered no longer apply.
@@ -617,6 +636,8 @@ impl Shared {
         edits.drift = drift;
         edits.vibrato = vibrato;
         edits.time = time;
+        edits.timbre = timbre;
+        edits.breath = breath;
     }
 
     /// True if the note can be split at this frame: a long enough, voiced piece is needed on each
@@ -656,16 +677,19 @@ impl Shared {
             }
             values
         };
-        let (shifts, drift, vibrato, time) = {
+        let state = {
             let edits = self.edits.lock();
-            (
-                duplicate(&edits.shifts),
-                duplicate(&edits.drift),
-                duplicate(&edits.vibrato),
-                duplicate(&edits.time),
-            )
+            Snapshot {
+                notes,
+                shifts: duplicate(&edits.shifts),
+                drift: duplicate(&edits.drift),
+                vibrato: duplicate(&edits.vibrato),
+                time: duplicate(&edits.time),
+                timbre: duplicate(&edits.timbre),
+                breath: duplicate(&edits.breath),
+            }
         };
-        self.set_notes(&analysis, notes, shifts, drift, vibrato, time);
+        self.set_notes(&analysis, state);
         true
     }
 
@@ -696,7 +720,9 @@ impl Shared {
         } else {
             note
         };
-        let (shifts, drift, vibrato, time) = {
+        let mut notes = analysis.notes.clone();
+        notes.splice(note..note + 2, [merged.clone()]);
+        let state = {
             let edits = self.edits.lock();
             let kept = edits.note(keep);
             let target = analysis.notes[keep].pitch + kept.shift;
@@ -710,16 +736,17 @@ impl Shared {
             };
             // The resulting note starts where the first one started.
             let starts = edits.note(note).time;
-            (
-                replace(&edits.shifts, shift),
-                replace(&edits.drift, kept.drift),
-                replace(&edits.vibrato, kept.vibrato),
-                replace(&edits.time, starts),
-            )
+            Snapshot {
+                notes,
+                shifts: replace(&edits.shifts, shift),
+                drift: replace(&edits.drift, kept.drift),
+                vibrato: replace(&edits.vibrato, kept.vibrato),
+                time: replace(&edits.time, starts),
+                timbre: replace(&edits.timbre, kept.timbre),
+                breath: replace(&edits.breath, kept.breath),
+            }
         };
-        let mut notes = analysis.notes.clone();
-        notes.splice(note..note + 2, [merged]);
-        self.set_notes(&analysis, notes, shifts, drift, vibrato, time);
+        self.set_notes(&analysis, state);
         true
     }
 
@@ -766,6 +793,16 @@ impl Shared {
         if note < edits.drift.len() && note < edits.vibrato.len() {
             edits.drift[note] = drift.clamp(0.0, 1.0);
             edits.vibrato[note] = vibrato.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Sets how a note taken far down sounds: how far its resonances follow its pitch, and how
+    /// loud its breath is laid (1 = as tuned by ear, between 0 and [`MAX_TONE`]).
+    pub fn set_tone(&self, note: usize, timbre: f32, breath: f32) {
+        let mut edits = self.edits.lock();
+        if note < edits.timbre.len() && note < edits.breath.len() {
+            edits.timbre[note] = timbre.clamp(0.0, MAX_TONE);
+            edits.breath[note] = breath.clamp(0.0, MAX_TONE);
         }
     }
 
@@ -1121,6 +1158,26 @@ mod tests {
         assert_eq!(shared.edits.lock().shifts[0], MAX_TOTAL_SHIFT);
     }
 
+    /// The timbre and the breath of a note are settings of their own: kept within their range,
+    /// undone like the rest, and not counted as a change to the take by themselves.
+    #[test]
+    fn the_timbre_and_the_breath_of_a_note_can_be_set() {
+        let shared = Shared::new();
+        shared.load_demo();
+        shared.push_undo();
+        shared.set_tone(1, 0.5, 9.0);
+        shared.set_tone(usize::MAX, 0.0, 0.0);
+        let edit = shared.edits.lock().note(1);
+        assert_eq!((edit.timbre, edit.breath), (0.5, MAX_TONE));
+        assert!(edit.is_none() && !edit.default_tone());
+        assert!(!shared.edits.lock().any());
+        // Nothing is heard of them on a note that stays where it was sung.
+        shared.render();
+        assert!(shared.playback.lock().ranges.is_empty());
+        shared.undo();
+        assert_eq!(shared.edits.lock().note(1), NoteEdit::NONE);
+    }
+
     /// The whole take goes up or down an octave: every note keeps the correction it had, the
     /// intervals stay, and the rendering is heard an octave away.
     #[test]
@@ -1431,6 +1488,7 @@ mod tests {
         let middle = (whole.start + whole.end) / 2;
         shared.set_shift(1, 0.5);
         shared.set_shape(1, 0.4, 0.6);
+        shared.set_tone(1, 1.5, 0.25);
         shared.set_time(1, 0.02);
 
         // Too close to an edge, or outside the note: refused.
@@ -1455,6 +1513,8 @@ mod tests {
             drift: 0.4,
             vibrato: 0.6,
             time: 0.02,
+            timbre: 1.5,
+            breath: 0.25,
         };
         assert_eq!(edits, vec![NoteEdit::NONE, inherited, inherited, NoteEdit::NONE]);
         shared.render();
@@ -1513,7 +1573,8 @@ mod tests {
                 shift: 0.3,
                 drift: 0.5,
                 vibrato: 0.25,
-                time: 0.0
+                time: 0.0,
+                ..NoteEdit::NONE
             }
         );
         assert!(shared.edits.lock().note(1 - longer).is_none());

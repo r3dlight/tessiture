@@ -41,6 +41,11 @@ pub struct SavedTake {
     /// Time offset of each note, in seconds; missing from older projects.
     #[serde(default)]
     pub time: Vec<f32>,
+    /// Timbre and breath settings of each note; missing from older projects.
+    #[serde(default)]
+    pub timbre: Vec<f32>,
+    #[serde(default)]
+    pub breath: Vec<f32>,
 }
 
 impl SavedTake {
@@ -235,6 +240,7 @@ mod tests {
         original.snap_all(&analysis, crate::scale::Scale::default(), 1.0);
         original.set_shift(1, 2.0);
         original.set_shape(2, 0.25, 0.5);
+        original.set_tone(1, 1.75, 0.5);
         original.set_time(3, -0.04);
         original.render();
 
@@ -250,6 +256,8 @@ mod tests {
         assert_eq!(restored.notes, analysis.notes);
         assert_eq!(reloaded.edits.lock().shifts, original.edits.lock().shifts);
         assert_eq!(reloaded.edits.lock().drift, vec![1.0, 1.0, 0.25, 1.0]);
+        assert_eq!(reloaded.edits.lock().timbre, vec![1.0, 1.75, 1.0, 1.0]);
+        assert_eq!(reloaded.edits.lock().breath, vec![1.0, 0.5, 1.0, 1.0]);
         assert_eq!(reloaded.edits.lock().vibrato, vec![1.0, 1.0, 0.5, 1.0]);
         assert_eq!(reloaded.edits.lock().time, vec![0.0, 0.0, 0.0, -0.04]);
         assert!(!reloaded.edits.lock().can_undo());
@@ -359,6 +367,8 @@ mod tests {
         reloaded.restore(&old);
         assert_eq!(reloaded.edits.lock().shifts, vec![0.5; notes]);
         assert_eq!(reloaded.edits.lock().drift, vec![1.0; notes]);
+        assert_eq!(reloaded.edits.lock().timbre, vec![1.0; notes]);
+        assert_eq!(reloaded.edits.lock().breath, vec![1.0; notes]);
         assert_eq!(reloaded.edits.lock().vibrato, vec![1.0; notes]);
         assert_eq!(reloaded.edits.lock().time, vec![0.0; notes]);
     }

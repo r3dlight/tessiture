@@ -97,7 +97,15 @@ pub struct NoteEdit {
     pub vibrato: f32,
     /// Time offset, in seconds: positive = later.
     pub time: f32,
+    /// How a note taken far down sounds; these change nothing by themselves. How far its
+    /// resonances follow its pitch, and how loud its breath is laid: 1 = as tuned by ear on a
+    /// real voice, 0 = not at all, up to [`MAX_TONE`].
+    pub timbre: f32,
+    pub breath: f32,
 }
+
+/// Highest setting of the timbre and of the breath of a note.
+pub const MAX_TONE: f32 = 2.0;
 
 impl NoteEdit {
     pub const NONE: NoteEdit = NoteEdit {
@@ -105,10 +113,29 @@ impl NoteEdit {
         drift: 1.0,
         vibrato: 1.0,
         time: 0.0,
+        timbre: 1.0,
+        breath: 1.0,
     };
 
+    /// True if the note is heard as it was sung. Its timbre and breath settings do not count:
+    /// they only say how a transposition sounds.
     pub fn is_none(&self) -> bool {
-        *self == Self::NONE
+        Self {
+            timbre: 1.0,
+            breath: 1.0,
+            ..*self
+        } == Self::NONE
+    }
+
+    /// True if the note sounds as tuned by ear: the timbre and the breath were left alone.
+    pub fn default_tone(&self) -> bool {
+        self.timbre == 1.0 && self.breath == 1.0
+    }
+
+    /// True if the timbre and the breath of the note are heard: it goes far enough down for its
+    /// resonances and its breath to be told apart from its pulses.
+    pub fn deep(&self) -> bool {
+        2.0f32.powf(self.shift / 12.0) < TRACT_BELOW
     }
 
     /// True if the shape of the curve is changed, not just its pitch.
@@ -569,9 +596,13 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
     let mut change = vec![0.0f32; frames];
     // 1 where the pitch of the take is edited, 0 where it is at most moved in time.
     let mut retuned = vec![0.0f32; frames];
+    // The timbre and breath settings of the note each frame belongs to.
+    let mut timbre = vec![1.0f32; frames];
+    let mut breath = vec![1.0f32; frames];
     let mut cursor = 0;
     let mut previous_change = 0.0f32;
     let mut previous_retuned = 0.0f32;
+    let mut previous_tone = (edits[group.notes.start].timbre, edits[group.notes.start].breath);
     for (note, &edit) in notes.iter().zip(&edits[group.notes.clone()]) {
         let begin = note.start - first_frame;
         let note_source = source_curve(analysis, note);
@@ -590,15 +621,20 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
             let t = (frame - cursor + 1) as f32 / (begin - cursor + 1) as f32;
             change[frame] = previous_change + (entering - previous_change) * t;
             retuned[frame] = previous_retuned + (note_retuned - previous_retuned) * t;
+            timbre[frame] = previous_tone.0 + (edit.timbre - previous_tone.0) * t;
+            breath[frame] = previous_tone.1 + (edit.breath - previous_tone.1) * t;
         }
         for (offset, (&pitch, &target)) in note_source.iter().zip(&note_target).enumerate() {
             source[begin + offset] = pitch;
             change[begin + offset] = target - pitch;
             retuned[begin + offset] = note_retuned;
+            timbre[begin + offset] = edit.timbre;
+            breath[begin + offset] = edit.breath;
         }
         cursor = begin + note_source.len();
         previous_change = change[cursor - 1];
         previous_retuned = note_retuned;
+        previous_tone = (edit.timbre, edit.breath);
     }
     // After the last note, the change fades out during the return to the original.
     let landing_frames = (landing_len(analysis.sample_rate) / analysis.hop.max(1)).max(1);
@@ -608,6 +644,8 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         let t = (frame - cursor + 1) as f32 / landing_frames as f32;
         change[frame] = previous_change * (1.0 - t).max(0.0);
         retuned[frame] = previous_retuned * (1.0 - t).max(0.0);
+        timbre[frame] = previous_tone.0;
+        breath[frame] = previous_tone.1;
     }
 
     // Reads a curve at a given sample, interpolated between frames (frame `i` is centred on sample
@@ -623,6 +661,12 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         let semitones = read(&change, sample);
         let ratio = 2.0f32.powf(semitones.clamp(-MAX_TOTAL_SHIFT - MAX_RESHAPE, MAX_TOTAL_SHIFT + MAX_RESHAPE) / 12.0);
         (ratio, read(&retuned, sample))
+    };
+    let tone_at = |sample: usize| {
+        (
+            read(&timbre, sample).clamp(0.0, MAX_TONE),
+            read(&breath, sample).clamp(0.0, MAX_TONE),
+        )
     };
     let landing = Landing {
         start: group.landing.min(to),
@@ -641,6 +685,7 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
         from,
         to,
         &ratio_at,
+        &tone_at,
         &period_at,
         &source_of,
         &voiced_at,
@@ -694,7 +739,16 @@ pub fn shift_segment(
     landing: Option<Landing>,
 ) -> Vec<f32> {
     match place_grains(
-        samples, from, to, ratio_at, period_at, source_of, voiced_at, landing, None,
+        samples,
+        from,
+        to,
+        ratio_at,
+        &|_| (1.0, 1.0),
+        period_at,
+        source_of,
+        voiced_at,
+        landing,
+        None,
     ) {
         Some(grains) => grains.lay(samples),
         None => samples[from..to].to_vec(),
@@ -740,12 +794,16 @@ struct Breath {
     /// For each sample of the stretch the resonances were estimated over, the share of the breath
     /// that is told apart.
     share: Vec<f32>,
+    /// What the breath is multiplied by when it is laid back, every `step` samples of that
+    /// stretch.
+    level: Vec<f32>,
+    step: usize,
     /// For each sample of the passage, the position of the take heard there.
     origin: Vec<f64>,
     seed: u32,
 }
 
-/// What the breath is multiplied by when it is laid back. Left at its own level under pulses that
+/// What the breath is multiplied by when it is laid back, at its default setting. Left at its own level under pulses that
 /// come half as often, it is too faint for the voice to stop sounding like a machine on held
 /// notes; this is the amount preferred by ear on a real take.
 const BREATH_GAIN: f32 = 1.8;
@@ -790,8 +848,12 @@ impl Breath {
                 noise[local] = (excitation[local] - periodic) * self.share[local.min(self.share.len() - 1)];
             }
         }
-        for (sample, noise) in excitation.iter_mut().zip(&noise) {
-            *sample -= noise;
+        for (local, (sample, noise)) in excitation.iter_mut().zip(&mut noise).enumerate() {
+            *sample -= *noise;
+            let (index, along) = (local / self.step, (local % self.step) as f32 / self.step as f32);
+            let last = self.level.len().saturating_sub(1);
+            let (a, b) = (self.level[index.min(last)], self.level[(index + 1).min(last)]);
+            *noise *= a + (b - a) * along;
         }
         noise
     }
@@ -830,7 +892,7 @@ impl Breath {
                 // Grains unrelated to each other add up in power: with this window the power
                 // stays what it was.
                 let window = (std::f32::consts::FRAC_PI_2 * k as f32 / half as f32).cos();
-                laid[at as usize] += BREATH_GAIN * window * noise[read as usize];
+                laid[at as usize] += window * noise[read as usize];
             }
             centre += BREATH_GRAIN;
         }
@@ -918,6 +980,7 @@ fn place_grains(
     from: usize,
     to: usize,
     ratio_at: &dyn Fn(usize) -> (f32, f32),
+    tone_at: &dyn Fn(usize) -> (f32, f32),
     period_at: &dyn Fn(usize) -> f32,
     source_of: &dyn Fn(f64) -> f64,
     voiced_at: &dyn Fn(usize) -> bool,
@@ -1110,7 +1173,7 @@ fn place_grains(
                 .map(|step| {
                     let at = origin[(step * STEP).min(length - 1)].round().max(0.0) as usize;
                     let (ratio, edited) = ratio_at(at);
-                    let timbre = (ratio / TRACT_BELOW).min(1.0).powf(TIMBRE_FOLLOWS);
+                    let timbre = (ratio / TRACT_BELOW).min(1.0).powf(TIMBRE_FOLLOWS * tone_at(at).0);
                     1.0 + (timbre - 1.0) * edited
                 })
                 .collect();
@@ -1134,6 +1197,9 @@ fn place_grains(
                     coarse[i / STEP] + (coarse[i / STEP + 1] - coarse[i / STEP]) * along
                 })
                 .collect();
+            let level = (0..(tract.end - tract.start) / STEP + 2)
+                .map(|step| BREATH_GAIN * tone_at(tract.start + step * STEP).1)
+                .collect();
             let steady = (0..marks.len())
                 .map(|index| {
                     index > 0
@@ -1156,6 +1222,8 @@ fn place_grains(
                 marks: marks.clone(),
                 steady,
                 share,
+                level,
+                step: STEP,
                 origin: origin.clone(),
                 seed: from as u32 ^ 0x51ED_270B,
             };
@@ -1674,7 +1742,7 @@ mod tests {
                 shift: -1.0,
                 drift: 0.0,
                 vibrato: 0.0,
-                time: 0.0,
+                ..NoteEdit::NONE
             },
         );
         assert_eq!(flat.len(), note.end - note.start);
@@ -2125,6 +2193,81 @@ mod tests {
             let level = rms(&out[body.clone()]) / rms(&samples[body.clone()]);
             assert!((0.9..1.1).contains(&level), "{semitones}: level {level}");
         }
+    }
+
+    /// A voice with some breath in it: pulses and a steady hiss.
+    fn breathy(midi: f32, seconds: f32) -> Vec<f32> {
+        let mut random = 0x1234_5678u32;
+        let mut samples = pulses(midi, seconds);
+        let voiced = (seconds * SR) as usize;
+        for sample in &mut samples[..voiced] {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *sample += 0.004 * ((random >> 8) as f32 / (1u32 << 23) as f32 - 1.0);
+        }
+        samples
+    }
+
+    /// How bright a sound is: the energy of its changes from one sample to the next, against its
+    /// own.
+    fn brightness(signal: &[f32]) -> f32 {
+        let changes: f32 = signal.windows(2).map(|pair| (pair[1] - pair[0]).powi(2)).sum();
+        changes / signal.iter().map(|x| x * x).sum::<f32>()
+    }
+
+    /// How much one period of a sound is like the next, from 0 to 1.
+    fn periodicity(signal: &[f32], period: usize) -> f32 {
+        let (a, b) = (&signal[..signal.len() - period], &signal[period..]);
+        let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+        dot / (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|x| x * x).sum::<f32>()).sqrt()
+    }
+
+    /// An octave down, the timbre setting darkens the voice and the breath setting makes it
+    /// breathier, while the pitch stays where it was asked. On a note that does not go far down,
+    /// neither changes a sample.
+    #[test]
+    fn the_timbre_and_the_breath_shape_a_note_taken_far_down() {
+        let samples = breathy(57.0, 0.8);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 1, "{:?}", analysis.notes);
+        let (start, end) = note_span(&analysis, &analysis.notes[0]);
+        let body = start + 4_800..end - 4_800;
+        let render = |shift: f32, timbre: f32, breath: f32| {
+            let edits = [NoteEdit {
+                shift,
+                timbre,
+                breath,
+                ..NoteEdit::NONE
+            }];
+            let (out, after) = heard(&samples, &analysis, &edits);
+            assert_eq!(after.notes.len(), 1, "{timbre} {breath}: {:?}", after.notes);
+            let moved = after.notes[0].pitch - analysis.notes[0].pitch;
+            assert!((moved - shift).abs() < 0.15, "{timbre} {breath}: moved by {moved}");
+            out
+        };
+        let bright = |out: &[f32]| brightness(&out[body.clone()]);
+        let (none, usual, most) = (
+            render(-12.0, 0.0, 1.0),
+            render(-12.0, 1.0, 1.0),
+            render(-12.0, MAX_TONE, 1.0),
+        );
+        assert!(
+            bright(&none) > 1.15 * bright(&usual) && bright(&usual) > 1.15 * bright(&most),
+            "{} {} {}",
+            bright(&none),
+            bright(&usual),
+            bright(&most)
+        );
+        let period = (SR / midi_to_hz(57.0 - 12.0)).round() as usize;
+        let steady = |out: &[f32]| periodicity(&out[body.clone()], period);
+        let (dry, breathy) = (render(-12.0, 1.0, 0.0), render(-12.0, 1.0, MAX_TONE));
+        assert!(
+            steady(&dry) > steady(&usual) && steady(&usual) > steady(&breathy),
+            "{} {} {}",
+            steady(&dry),
+            steady(&usual),
+            steady(&breathy)
+        );
+        assert_eq!(render(-2.0, 1.0, 1.0), render(-2.0, MAX_TONE, 0.0));
     }
 
     /// Correcting the pitch of the notes leaves the consonant between them exactly as it was, even
