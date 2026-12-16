@@ -59,6 +59,9 @@ What has been verified so far:
   of each note.
 - Snapping to a scale: chromatic, major, minor, harmonic minor, pentatonics, in any key.
 - Drift and vibrato control, note by note or for the whole take.
+- Timbre and breath control for notes moved more than three semitones down.
+- Listening to the take from the plugin while the host is stopped, with a playback cursor that is
+  moved in the ruler to go back or ahead.
 - Splitting and merging notes, to fix a detection that got it wrong.
 - Moving a note earlier or later, when it was sung ahead of or behind the beat.
 - Transposition that keeps the duration and the formants (the timbre does not "go up" with the
@@ -188,6 +191,9 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 | **Undo** | Revert the last change |
 | **Original** | Listen to the take without the corrections, to compare |
 | **Transpose** | Move the whole take up or down by an octave or a semitone |
+| **Listen** / **Stop** | Play the take from the playback cursor while the host is stopped, or interrupt it |
+| Click or drag in the time ruler | Place the playback cursor; while listening, the sound follows it |
+| Double-click in the time ruler | Listen to the take from that point |
 
 **Scale.** The two lists on the left of the second bar choose the root and the scale. The notes of
 the scale are lighter in the grid, and every snap (drag, double-click, "Correct all") aims at those
@@ -198,6 +204,18 @@ it was sung, and at 0% the slow drift (a note that gradually rises or falls) or 
 disappears. They act on the selected note, or on every note when none is selected. The white curve
 shows the result. Both at 0% give a perfectly straight note that sounds robotic, so go down in
 steps.
+
+**Timbre and breath.** Two more sliders, from 0% to 200%, set the sound of notes moved more than
+three semitones down; they are greyed out as long as no targeted note is. The timbre says how far
+the resonances of the voice go down with the note (towards 0%, a thinner voice that can sound old
+and hoarse; towards 200%, darker and larger). The breath says how much breath is left between the
+pulses of the voice (towards 0%, cleaner but more synthetic; towards 200%, breathier). 100% is the
+default setting.
+
+**Listening from the plugin.** While the host is stopped, **Listen** plays the take alone from the
+playback cursor. A click or a drag in the time ruler moves that cursor, while listening too: that
+is how to go back or jump ahead. While the host plays, the cursor follows its playhead, which a
+plugin cannot move.
 
 **Splitting and merging.** When the detection joined two notes into one, or cut one note in two, the
 right-click menu fixes it. "Split here" cuts the note where you clicked. Each half keeps the note's
@@ -280,9 +298,12 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   notes are read at the wanted pitch, and the others mostly at the starts and ends of notes, where
   no pitch is read. The sound keeps a deeper dip between the pulses of the voice than a voice sung
   at that pitch (about 21 dB against 13 dB), so a full octave down still sounds processed. The
-  timbre is lowered with the pitch by a fixed amount, which cannot be set yet, and such a passage
-  takes about half its length to compute. Towards
-  an octave above, a few percent of the frames still come out with a trace of the original octave.
+  timbre and the breath of such a passage are set by ear; their default values were chosen on a
+  single voice. Such a passage takes about half its length to compute. Towards an octave above, a
+  few percent of the frames still come out with a trace of the original octave.
+- A plugin cannot move the host's playhead. The playback cursor is therefore only moved with the
+  mouse while the host is stopped, for listening from the plugin, which plays the take alone,
+  without the other tracks.
 - The tempo grid assumes a constant tempo and time signature. With tempo automation the lines drift
   away from the host's.
 - The level display in the overview shows the take as recorded, not the shifted notes.
@@ -375,11 +396,13 @@ Code comments, test messages and commit messages are written in English.
   of three periods in a row) is therefore told apart from the rest. Only the first is laid at the
   new pitch; the rest, the breath, is laid on its own in short grains taken a little before or
   after their place, so that what is left in it of the periods of the take is not heard as a
-  pitch. It is laid 1.8 times louder than it was, the amount preferred by ear on a real take.
+  pitch. It is laid 1.8 times louder than it was, the amount preferred by ear on a real take,
+  which the Breath slider of each note multiplies by 0 to 2.
 - **Timbre of a voice taken far down.** A voice that sings an octave lower comes from a longer
   throat. With the resonances left where they were, it is a small throat with slow vocal folds
   that is heard, which sounds like a hoarse old voice. Below three semitones down, the resonances
-  therefore follow the pitch part of the way: an octave down, they come 25 % lower, the amount preferred by ear on a real take. The response
+  therefore follow the pitch part of the way: an octave down, they come 25 % lower, the amount preferred by ear on a real take, which the Timbre
+  slider of each note multiplies by 0 to 2. The response
   of the prediction filter is read at the moved frequencies and fitted again, once every 5 ms.
 - **Drift and vibrato.** A note's curve is split into its central pitch, its drift (a 250 ms moving
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
@@ -440,6 +463,8 @@ TESSITURE_DEMO=1     cargo run -- -b dummy   # synthetic melody, already analyse
 TESSITURE_DEMO=arm   cargo run -- -b dummy   # take armed, capture running
 TESSITURE_DEMO=empty cargo run -- -b dummy   # no take
 TESSITURE_DEMO=edit  cargo run -- -b dummy   # moved notes, A minor scale
+TESSITURE_DEMO=low   cargo run -- -b dummy   # take an octave down, transport stopped
+TESSITURE_DEMO=listen cargo run -- -b dummy  # the same, being played from the plugin
 TESSITURE_NO_HOVER=1 …                       # ignore the mouse pointer, for screenshots
 ```
 

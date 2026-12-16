@@ -52,9 +52,12 @@ De haut en bas :
   (nombre de notes, durée), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
   langue (**FR** / **EN**).
 - **Barre d'édition.** La gamme (deux listes, tonique et type), **Tout corriger** pour la hauteur,
-  **Tout caler** pour le rythme, chacun avec sa force en pourcentage, et les curseurs **Dérive** et
-  **Vibrato**.
-- **Piano-roll.** Le clavier à gauche, la règle du temps en haut, les notes au milieu.
+  **Tout caler** pour le rythme, chacun avec sa force en pourcentage, puis le bouton **Écouter** et
+  la position du curseur de lecture dans la prise.
+- **Barre des notes.** La note sur laquelle on agit (ou « Toutes les notes ») et ses quatre
+  curseurs : **Dérive**, **Vibrato**, **Timbre** et **Souffle**.
+- **Piano-roll.** Le clavier à gauche, la règle du temps en haut avec le curseur de lecture, les
+  notes au milieu.
 - **Vue d'ensemble.** Toute la prise en miniature. Le cadre montre la partie visible.
 - **Barre d'aide.** La légende des couleurs à gauche et, à droite, la position du pointeur ou le
   rappel des gestes possibles.
@@ -152,8 +155,10 @@ Un choix est grisé quand il emmènerait une note trop loin : une note ne s'élo
 octave et un demi-ton de sa hauteur d'origine. Les respirations et les consonnes sans hauteur
 restent telles quelles.
 
-Vers le grave, une octave entière tient sa hauteur mais peut encore s'entendre comme un traitement. Vers l'aigu, une octave peut laisser par endroits une
-trace de l'octave d'origine (voir les limites connues).
+Vers le grave, une octave entière tient sa hauteur mais peut encore s'entendre comme un
+traitement : les curseurs **Timbre** et **Souffle** servent à l'ajuster à l'oreille (voir plus
+bas). Vers l'aigu, une octave peut laisser par endroits une trace de l'octave d'origine (voir les
+limites connues).
 
 ## Dérive et vibrato
 
@@ -165,6 +170,24 @@ note reste telle qu'elle a été chantée, et à **0 %** la dérive ou le vibrat
 Les curseurs agissent sur la note sélectionnée (cliquez dessus), ou sur **toutes les notes** quand
 aucune n'est sélectionnée (cliquez dans le vide pour désélectionner). La courbe blanche montre le
 résultat avant même de l'écouter.
+
+### Timbre et souffle d'une note très descendue
+
+Une voix descendue de plus de trois demi-tons ne sonne naturelle que si deux choses la suivent :
+son timbre et son souffle. Deux curseurs les dosent, de **0 %** à **200 %**. À **100 %**, ils sont
+au réglage par défaut, choisi à l'oreille sur une vraie voix.
+
+- **Timbre.** À quel point les résonances de la voix descendent avec la note. Vers **0 %**, la voix
+  garde son timbre d'origine, plus fin, et peut sonner comme une voix âgée et rauque. Vers
+  **200 %**, elle devient plus sombre et plus large.
+- **Souffle.** La quantité de souffle laissée entre les impulsions de la voix. Vers **0 %**, le son
+  est plus net mais plus synthétique, surtout sur les notes tenues. Vers **200 %**, la voix est
+  plus voilée.
+
+Comme les deux autres, ces curseurs agissent sur la note sélectionnée, ou sur toutes les notes
+quand aucune n'est sélectionnée. Ils sont grisés tant qu'aucune de ces notes n'est descendue de
+plus de trois demi-tons : sur les autres, ils ne s'entendraient pas. Le résultat se calcule quand
+vous relâchez le curseur, et peut prendre quelques secondes sur une longue prise.
 
 ## Placer les notes dans le temps
 
@@ -223,8 +246,17 @@ Couper ou fusionner ne change pas le son tant que vous ne déplacez rien.
 
 ## Écouter, comparer, annuler
 
-- **Écouter.** Relancez la lecture sur le passage capturé. Tessiture remplace le son de la piste par
-  la version corrigée, uniquement à l'endroit des notes modifiées. Le reste passe tel quel.
+- **Écouter dans le morceau.** Relancez la lecture de l'hôte sur le passage capturé. Tessiture
+  remplace le son de la piste par la version corrigée, uniquement à l'endroit des notes modifiées.
+  Le reste passe tel quel. Le curseur de lecture suit alors la tête de lecture de l'hôte.
+- **Écouter depuis le plugin.** Quand l'hôte est à l'arrêt, le bouton **Écouter** joue la prise
+  seule à partir du curseur de lecture, sans rien lancer dans l'hôte, et **Arrêter** l'interrompt
+  en laissant le curseur sur place. Pour revenir en arrière ou aller en avant, cliquez ou glissez
+  dans la règle du temps, en haut du piano-roll : le curseur s'y place, et le son le suit si
+  l'écoute est en cours. Un double-clic dans la règle lance l'écoute de cet endroit. Une
+  correction faite pendant l'écoute s'entend dès qu'elle est calculée, sans perdre la place. Le
+  démarrage de l'hôte arrête cette écoute. Un plugin ne peut pas déplacer la tête de lecture de
+  l'hôte : pendant que l'hôte joue, c'est donc lui qui mène et la règle ne déplace rien.
 - **Original.** Tant que ce bouton est allumé, vous entendez la prise sans les corrections. Il sert
   à comparer, pensez donc à l'éteindre.
 - **Annuler** revient sur la dernière modification, y compris une découpe, une fusion ou un « Tout
@@ -272,12 +304,17 @@ pouvez donc en poser un par piste.
 
 | Sur une note | Effet |
 |---|---|
-| Clic | Sélectionner (pour les curseurs Dérive et Vibrato) |
+| Clic | Sélectionner (pour les curseurs Dérive, Vibrato, Timbre et Souffle) |
 | Glisser vers le haut ou le bas | Transposer, avec calage sur la gamme |
 | Glisser vers la gauche ou la droite | Avancer ou retarder, avec aimantation sur la grille de tempo |
 | Alt + glisser | Même geste, sans aimantation |
 | Double-clic | Caler sur la gamme |
 | Clic droit | Menu : couper, fusionner, caler, remettre comme à l'origine |
+
+| Dans la règle du temps | Effet |
+|---|---|
+| Clic ou glisser | Placer le curseur de lecture ; pendant l'écoute, le son le suit |
+| Double-clic | Écouter la prise depuis cet endroit |
 
 ## Conseils pour un résultat naturel
 

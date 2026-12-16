@@ -276,6 +276,20 @@ pub struct Audition {
     pub serial: u64,
     /// Length of the fade from the previous sound, in samples.
     pub fade: usize,
+    /// Set when the sound is the take itself, played from a point on: the position of its first
+    /// sample in the take, as it is heard.
+    pub origin: Option<usize>,
+}
+
+/// What the user asks to hear while the transport is stopped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Listen {
+    /// A note alone.
+    Note(usize),
+    /// The take from this sample on, as it is heard.
+    From(usize),
+    /// The take from where it is being played, after a change to what is heard.
+    Resume,
 }
 
 /// Where the audio thread is in the [`Audition`]. It owns no buffer, so nothing is freed on the
@@ -292,9 +306,10 @@ pub struct AuditionPlayer {
 }
 
 impl AuditionPlayer {
-    /// Adds the sound to a block. `playing` is the state of the transport: the note is only heard
-    /// while it is stopped.
-    pub fn process(&mut self, audition: &Audition, playing: bool, channels: &mut [&mut [f32]]) {
+    /// Adds the sound to a block. `playing` is the state of the transport: the sound is only heard
+    /// while it is stopped. Returns where the block ends in the take, when the sound is the take
+    /// played from a point on and is still running.
+    pub fn process(&mut self, audition: &Audition, playing: bool, channels: &mut [&mut [f32]]) -> Option<usize> {
         if audition.serial != self.serial {
             self.serial = audition.serial;
             self.tail = self.cursor;
@@ -310,7 +325,7 @@ impl AuditionPlayer {
             self.tail_left = 0;
         }
         if self.cursor >= length && (self.tail_left == 0 || self.tail >= previous) {
-            return;
+            return None;
         }
         let fade = audition.fade.max(1) as f32;
         let step = 1.0 / fade;
@@ -362,6 +377,10 @@ impl AuditionPlayer {
                 self.tail += 1;
             }
         }
+        audition
+            .origin
+            .filter(|_| self.cursor < length && !playing)
+            .map(|origin| origin + self.cursor)
     }
 }
 
@@ -389,7 +408,10 @@ pub struct Shared {
     /// Last groups of notes rendered, with the edits that produced them.
     shifted: Mutex<Vec<(shift::Group, Vec<NoteEdit>, Segment)>>,
     /// The note the user wants to hear, until the background task has prepared it.
-    audition_wanted: Mutex<Option<usize>>,
+    audition_wanted: Mutex<Option<Listen>>,
+    /// Where the take is being played from the plugin itself, in samples of the take as it is
+    /// heard; negative when it is not. Written by the audio thread.
+    pub listen_pos: AtomicI64,
     /// The audio thread only accesses it through `try_lock`.
     pub audition: Mutex<Audition>,
 }
@@ -418,6 +440,7 @@ impl Shared {
             listen_original: AtomicBool::new(false),
             shifted: Mutex::new(Vec::new()),
             audition_wanted: Mutex::new(None),
+            listen_pos: AtomicI64::new(-1),
             audition: Mutex::new(Audition::default()),
         }
     }
@@ -879,42 +902,73 @@ impl Shared {
     /// Asks for note `note` to be played alone, as it is heard with the current edits. The sound is
     /// prepared by [`audition`](Self::audition), off the audio thread.
     pub fn request_audition(&self, note: usize) {
-        *self.audition_wanted.lock() = Some(note);
+        *self.audition_wanted.lock() = Some(Listen::Note(note));
     }
 
-    /// Stops the note being played alone.
+    /// Asks for the take to be played from sample `from` on, as it is heard with the current
+    /// edits (or as it was recorded, if the original is being listened to), while the transport
+    /// is stopped. Prepared by [`audition`](Self::audition) too.
+    pub fn request_listen(&self, from: usize) {
+        *self.audition_wanted.lock() = Some(Listen::From(from));
+    }
+
+    /// Asks for the take being played to go on from where it is with what is heard now: after an
+    /// edit, or when the original is switched on or off. Does nothing if it is not being played.
+    pub fn request_resume(&self) {
+        let mut wanted = self.audition_wanted.lock();
+        // A place asked for meanwhile wins: it is where the user wants to be.
+        if !matches!(*wanted, Some(Listen::From(_))) {
+            *wanted = Some(Listen::Resume);
+        }
+    }
+
+    /// Stops whatever is being played from the plugin itself.
     pub fn stop_audition(&self) {
         *self.audition_wanted.lock() = None;
-        self.publish_audition(Vec::new(), 1);
+        self.publish_audition(Vec::new(), 1, None);
     }
 
     /// Prepares the last note asked for with [`request_audition`](Self::request_audition) and hands
     /// it to the audio thread. Requests that piled up meanwhile are dropped: only the last one is
     /// worth hearing. Call it off the audio thread.
     pub fn audition(&self) {
-        let Some(index) = self.audition_wanted.lock().take() else {
+        let Some(wanted) = self.audition_wanted.lock().take() else {
             return;
         };
-        // The note is cut out of what the transport would play, so it sounds exactly the same.
+        // The sound is cut out of what the transport would play, so it sounds exactly the same.
         self.render();
         let Some(analysis) = self.analysis.lock().clone() else {
             return;
         };
-        let Some(note) = analysis.notes.get(index) else {
-            return;
+        let (from, to, origin) = match wanted {
+            Listen::Note(index) => {
+                let Some(note) = analysis.notes.get(index) else {
+                    return;
+                };
+                let edits: Vec<NoteEdit> = {
+                    let edits = self.edits.lock();
+                    (0..analysis.notes.len()).map(|index| edits.note(index)).collect()
+                };
+                let map = shift::TimeMap::new(&analysis, &edits);
+                let (start, end) = shift::note_span(&analysis, note);
+                let from = map.forward(start as f64).round().max(0.0) as usize;
+                let to = map.forward(end as f64).round().max(0.0) as usize;
+                let longest = (MAX_AUDITION_SECONDS * analysis.sample_rate) as usize;
+                (from, to.min(from + longest), None)
+            }
+            Listen::From(from) => (from, analysis.n_samples, Some(from.min(analysis.n_samples))),
+            Listen::Resume => {
+                // Read as late as possible: the rendering above may have taken a while, and the
+                // take went on playing meanwhile.
+                let Ok(from) = usize::try_from(self.listen_pos.load(Ordering::Relaxed)) else {
+                    return;
+                };
+                (from, analysis.n_samples, Some(from.min(analysis.n_samples)))
+            }
         };
-        let edits: Vec<NoteEdit> = {
-            let edits = self.edits.lock();
-            (0..analysis.notes.len()).map(|index| edits.note(index)).collect()
-        };
-        let map = shift::TimeMap::new(&analysis, &edits);
-        let (start, end) = shift::note_span(&analysis, note);
-        let from = map.forward(start as f64).round().max(0.0) as usize;
-        let to = map.forward(end as f64).round().max(0.0) as usize;
-        let longest = (MAX_AUDITION_SECONDS * analysis.sample_rate) as usize;
         let fade = ((AUDITION_FADE_SECONDS * analysis.sample_rate) as usize).max(1);
         let cut = |channel: &[f32]| -> Vec<f32> {
-            let to = to.min(from + longest).min(channel.len());
+            let to = to.min(channel.len());
             let mut sound = channel[from.min(to)..to].to_vec();
             let length = sound.len();
             for (at, sample) in sound.iter_mut().enumerate() {
@@ -922,22 +976,25 @@ impl Shared {
             }
             sound
         };
+        // The take played from a point on follows the "Original" switch, as the transport does.
+        let original = origin.is_some() && self.listen_original.load(Ordering::Relaxed);
         let channels: Vec<Vec<f32>> = {
             let playback = self.playback.lock();
-            if playback.wet.is_empty() {
+            if playback.wet.is_empty() || original {
                 analysis.channels().into_iter().map(cut).collect()
             } else {
                 playback.wet.iter().map(|channel| cut(channel)).collect()
             }
         };
-        self.publish_audition(channels, fade);
+        self.publish_audition(channels, fade, origin);
     }
 
-    fn publish_audition(&self, channels: Vec<Vec<f32>>, fade: usize) {
+    fn publish_audition(&self, channels: Vec<Vec<f32>>, fade: usize, origin: Option<usize>) {
         let dropped = {
             let mut audition = self.audition.lock();
             let replaced = std::mem::replace(&mut audition.channels, channels);
             audition.fade = fade.max(audition.fade);
+            audition.origin = origin;
             audition.serial = audition.serial.wrapping_add(1);
             std::mem::replace(&mut audition.previous, replaced)
         };
@@ -1287,6 +1344,72 @@ mod tests {
             player.process(&audition, playing, &mut [block]);
         }
         output
+    }
+
+    /// The take is played from any point by the plugin itself while the transport is stopped: as
+    /// it is heard with the corrections, or as it was recorded when the original is asked for.
+    #[test]
+    fn the_take_is_heard_from_any_point_while_the_transport_is_stopped() {
+        let (shared, analysis) = three_notes();
+        let mut player = AuditionPlayer::default();
+        shared.set_shift(2, 2.0);
+        // What the audio thread does: one second of blocks, and where the take is after them.
+        let run = |player: &mut AuditionPlayer, playing: bool| -> (Vec<f32>, Option<usize>) {
+            let mut output = vec![0.0f32; 48_000];
+            let audition = shared.audition.lock();
+            let mut position = None;
+            for block in output.chunks_mut(512) {
+                position = player.process(&audition, playing, &mut [block]);
+                shared
+                    .listen_pos
+                    .store(position.map_or(-1, |at| at as i64), Ordering::Relaxed);
+            }
+            (output, position)
+        };
+        let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0e-6);
+
+        // Nothing is being played: there is nothing to resume.
+        shared.request_resume();
+        shared.audition();
+        assert_eq!(run(&mut player, false).1, None);
+
+        let from = 20_000;
+        shared.request_listen(from);
+        shared.audition();
+        let (sound, position) = run(&mut player, false);
+        assert_eq!(position, Some(from + 48_000));
+        let wet = shared.playback.lock().wet[0].clone();
+        assert!(wet != *analysis.samples);
+        assert!(close(&sound[1_000..], &wet[from + 1_000..]));
+
+        // The original is switched on: the take goes on from where it was, uncorrected.
+        shared.listen_original.store(true, Ordering::Relaxed);
+        shared.request_resume();
+        shared.audition();
+        let resumed = from + 48_000;
+        let (sound, position) = run(&mut player, false);
+        assert_eq!(position, None, "the take is over");
+        let left = analysis.n_samples - resumed;
+        assert!(close(
+            &sound[1_000..left - 1_000],
+            &analysis.samples[resumed + 1_000..analysis.n_samples - 1_000]
+        ));
+        assert!(sound[left..].iter().all(|&sample| sample == 0.0));
+
+        // The transport starts: the plugin falls silent and says so.
+        shared.request_listen(0);
+        shared.audition();
+        assert!(run(&mut player, false).1.is_some());
+        shared.request_listen(0);
+        shared.audition();
+        let (sound, position) = run(&mut player, true);
+        assert_eq!(position, None);
+        assert!(sound[1_000..].iter().all(|&sample| sample == 0.0));
+
+        // A place asked for is not replaced by a request to go on.
+        shared.request_listen(5_000);
+        shared.request_resume();
+        assert_eq!(*shared.audition_wanted.lock(), Some(Listen::From(5_000)));
     }
 
     #[test]

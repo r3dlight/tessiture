@@ -5,7 +5,7 @@ use crate::capture::{CaptureBuffer, Shared};
 use crate::grid::Tempo;
 use crate::i18n::{Lang, Strings};
 use crate::scale::{Scale, ScaleKind};
-use crate::shift::{self, NoteEdit, TimeMap, MAX_SHIFT, MAX_TIME_SHIFT};
+use crate::shift::{self, NoteEdit, TimeMap, MAX_SHIFT, MAX_TIME_SHIFT, MAX_TONE};
 use crate::{Task, Tessiture, TessitureParams, REVISIONS};
 use nih_plug::prelude::{AsyncExecutor, Editor};
 use nih_plug_egui::egui::{
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 const TOOLBAR: f32 = 44.0;
 const EDIT_BAR: f32 = 40.0;
+const SHAPE_BAR: f32 = 38.0;
 const GUTTER: f32 = 52.0;
 const RULER: f32 = 22.0;
 const OVERVIEW: f32 = 46.0;
@@ -97,9 +98,11 @@ impl View {
         p_span: 25.0,
     };
 
-    fn fit(analysis: &Analysis) -> Self {
+    /// The whole take, framed on its notes where they are heard: a take transposed by an octave
+    /// is shown an octave away.
+    fn fit(analysis: &Analysis, shifts: &[f32]) -> Self {
         let duration = analysis.duration().max(0.5);
-        let (lo, hi) = note_range(analysis).unwrap_or((54.0, 66.0));
+        let (lo, hi) = note_range(analysis, shifts).unwrap_or((54.0, 66.0));
         let p_span = (hi - lo + 7.0).max(15.0);
         Self {
             t0: -0.02 * duration,
@@ -147,9 +150,14 @@ impl View {
     }
 }
 
-/// Range of the detected notes or, failing that, of the pitch curve.
-fn note_range(analysis: &Analysis) -> Option<(f32, f32)> {
-    let mut pitches = analysis.notes.iter().map(|note| note.pitch);
+/// Range of the notes where they are heard, each moved by its transposition, or failing that, of
+/// the pitch curve.
+fn note_range(analysis: &Analysis, shifts: &[f32]) -> Option<(f32, f32)> {
+    let mut pitches = analysis
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(index, note)| note.pitch + shifts.get(index).copied().unwrap_or(0.0));
     let first = pitches.next()?;
     Some(pitches.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)))).or_else(|| analysis.pitch_range())
 }
@@ -184,7 +192,8 @@ struct State {
     /// Language setting saved with the plugin state, and the matching texts.
     language: Arc<RwLock<String>>,
     text: &'static Strings,
-    executor: AsyncExecutor<Tessiture>,
+    /// Hands a task to the host, which runs it off the audio and interface threads.
+    run: Arc<dyn Fn(Task) + Send + Sync>,
     /// Scale the notes snap to, saved with the plugin state.
     scale: Arc<RwLock<Scale>>,
     /// Note being dragged with the mouse.
@@ -204,6 +213,19 @@ struct State {
     changed: std::sync::atomic::AtomicBool,
     /// A capture was seen running: the next analysis is a new take.
     captured: bool,
+    /// Where the playhead is, in seconds of the take as it is heard, and whether it is moving.
+    cursor: f32,
+    moving: bool,
+    /// The take is being played from the plugin itself, and the audio thread was seen doing so.
+    listening: bool,
+    listen_seen: bool,
+    /// Place last asked for, and when: the audio thread takes a moment to get there, and what it
+    /// reports until then is where it was.
+    seek: Option<(f32, f64)>,
+    /// What the help bar says instead of the position, when the pointer is over the ruler.
+    hint: Option<&'static str>,
+    /// The playhead is being dragged: the place last asked for during the gesture, and when.
+    seeking: Option<(f32, f64)>,
 }
 
 struct NoteDrag {
@@ -230,6 +252,41 @@ enum DragAxis {
 }
 
 impl State {
+    fn new(
+        shared: Arc<Shared>,
+        language: Arc<RwLock<String>>,
+        run: Arc<dyn Fn(Task) + Send + Sync>,
+        scale: Arc<RwLock<Scale>>,
+        params: Arc<TessitureParams>,
+    ) -> Self {
+        Self {
+            shared,
+            view: View::DEFAULT,
+            framed: None,
+            live: LiveEnvelope::default(),
+            language,
+            text: Lang::system().strings(),
+            run,
+            scale,
+            drag: None,
+            selected: None,
+            shaping: false,
+            snap_strength: 100.0,
+            quantize_strength: 100.0,
+            menu: None,
+            revision: params,
+            changed: std::sync::atomic::AtomicBool::new(false),
+            captured: false,
+            cursor: 0.0,
+            moving: false,
+            listening: false,
+            listen_seen: false,
+            seek: None,
+            hint: None,
+            seeking: None,
+        }
+    }
+
     /// Current transpositions, one per note of the analysis.
     fn shifts(&self, analysis: &Analysis) -> Vec<f32> {
         let mut shifts = self.shared.edits.lock().shifts.clone();
@@ -261,16 +318,105 @@ impl State {
     /// Plays a note alone, as it sounds now. Only while the transport is stopped: during playback
     /// the note is already heard in its place.
     fn audition(&self, note: usize) {
-        if !self.shared.playing.load(Ordering::Relaxed) {
+        // Nor while the take is played from the plugin: it would be cut short.
+        if !self.shared.playing.load(Ordering::Relaxed) && !self.listening {
             self.shared.request_audition(note);
-            self.executor.execute_background(Task::Audition);
+            (self.run)(Task::Audition);
         }
     }
 
     /// Asks for the playback to be recomputed after a change.
     fn render(&self) {
         self.changed.store(true, Ordering::Relaxed);
-        self.executor.execute_background(Task::Render);
+        (self.run)(Task::Render);
+        self.resume();
+    }
+
+    /// If the take is being played from the plugin, makes it go on with what is heard now.
+    fn resume(&self) {
+        if self.listening {
+            self.shared.request_resume();
+            (self.run)(Task::Audition);
+        }
+    }
+
+    /// Plays the take from the plugin itself, from `seconds` on, while the transport is stopped.
+    fn listen_from(&mut self, analysis: &Analysis, seconds: f32, now: f64) {
+        if self.shared.playing.load(Ordering::Relaxed) {
+            return;
+        }
+        let seconds = seconds.clamp(0.0, analysis.duration());
+        self.cursor = seconds;
+        self.listening = true;
+        self.seek = Some((seconds, now));
+        self.shared.request_listen((seconds * analysis.sample_rate) as usize);
+        (self.run)(Task::Audition);
+    }
+
+    fn stop_listening(&mut self) {
+        if self.listening {
+            self.shared.stop_audition();
+        }
+        self.listening = false;
+        self.listen_seen = false;
+        self.seek = None;
+    }
+
+    /// Puts the playhead where the plugin plays the take, unless the user is holding it.
+    fn place(&mut self, seconds: f32) {
+        if self.seeking.is_none() {
+            self.cursor = seconds;
+        }
+    }
+
+    /// Puts the playhead where the take is being played: by the host, or else by the plugin.
+    fn track_playhead(&mut self, analysis: &Analysis, now: f64) {
+        let (rate, duration) = (analysis.sample_rate, analysis.duration());
+        self.moving = false;
+        if self.shared.playing.load(Ordering::Relaxed) {
+            // The host plays: it leads, and the audio thread has already silenced the plugin.
+            (self.listening, self.listen_seen, self.seek) = (false, false, None);
+            let position = self.shared.play_pos.load(Ordering::Relaxed) - analysis.start_pos;
+            let seconds = position as f32 / rate;
+            self.moving = (0.0..=duration).contains(&seconds);
+            self.cursor = seconds.clamp(0.0, duration);
+            return;
+        }
+        let heard = usize::try_from(self.shared.listen_pos.load(Ordering::Relaxed))
+            .ok()
+            .map(|position| position as f32 / rate);
+        if !self.listening {
+            return;
+        }
+        match (self.seek, heard) {
+            // Still on its way to the place asked for: what plays, if anything, is the old place.
+            (Some((target, at)), Some(seconds)) => {
+                let expected = target + (now - at) as f32;
+                if (target - 0.05..=expected + 0.1).contains(&seconds) {
+                    self.seek = None;
+                    self.listen_seen = true;
+                    self.place(seconds);
+                }
+                self.moving = true;
+            }
+            // Nothing plays any more, where something did: the place asked for was the end.
+            (Some((_, at)), None) => {
+                if self.listen_seen && now - at > 0.5 {
+                    self.stop_listening();
+                }
+            }
+            (None, Some(seconds)) => {
+                self.listen_seen = true;
+                self.place(seconds);
+                self.moving = true;
+            }
+            // The take was played to its end, or a note was clicked meanwhile.
+            (None, None) => {
+                if self.listen_seen {
+                    (self.listening, self.listen_seen) = (false, false);
+                }
+            }
+        }
     }
 }
 
@@ -285,25 +431,13 @@ pub fn create(
     let window_state = egui_state.clone();
     create_egui_editor(
         egui_state,
-        State {
+        State::new(
             shared,
-            view: View::DEFAULT,
-            framed: None,
-            live: LiveEnvelope::default(),
             language,
-            text: Lang::system().strings(),
-            executor,
+            Arc::new(move |task| executor.execute_background(task)),
             scale,
-            drag: None,
-            selected: None,
-            shaping: false,
-            snap_strength: 100.0,
-            quantize_strength: 100.0,
-            menu: None,
-            revision: params,
-            changed: std::sync::atomic::AtomicBool::new(false),
-            captured: false,
-        },
+            params,
+        ),
         |ctx, _| {
             let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = PANEL;
@@ -334,21 +468,7 @@ pub fn create(
         move |ctx, setter, state| {
             ResizableWindow::new("tessiture")
                 .min_size(vec2(940.0, 420.0))
-                .show(ctx, window_state.as_ref(), |ui| {
-                    let analysis = state.shared.analysis.lock().clone();
-                    state.text = Lang::from_setting(&state.language.read()).strings();
-                    let full = ui.max_rect();
-                    let (toolbar_rect, rest) = full.split_top_bottom_at_y(full.top() + TOOLBAR);
-                    let (edit_rect, rest) = rest.split_top_bottom_at_y(rest.top() + EDIT_BAR);
-                    let (rest, hints_rect) = rest.split_top_bottom_at_y(rest.bottom() - HINTS);
-                    let (roll_rect, overview_rect) = rest.split_top_bottom_at_y(rest.bottom() - OVERVIEW);
-
-                    toolbar(ui, toolbar_rect, state, analysis.as_deref());
-                    edit_bar(ui, edit_rect, state, analysis.as_deref());
-                    let cursor = piano_roll(ui, roll_rect, state, analysis.clone());
-                    overview(ui, overview_rect, state, analysis.as_deref());
-                    hints(ui, hints_rect, cursor, state.text);
-                });
+                .show(ctx, window_state.as_ref(), |ui| frame(ui, state));
             // The host does not know that the take and the corrections are part of the plugin
             // state: a hidden parameter is bumped so that it considers the project modified.
             if state.changed.swap(false, Ordering::Relaxed) {
@@ -361,6 +481,34 @@ pub fn create(
             ctx.request_repaint();
         },
     )
+}
+
+/// Draws the whole interface for one frame, and acts on what the user did since the last one.
+fn frame(ui: &mut egui::Ui, state: &mut State) {
+    let analysis = state.shared.analysis.lock().clone();
+    state.text = Lang::from_setting(&state.language.read()).strings();
+    let full = ui.max_rect();
+    let (toolbar_rect, rest) = full.split_top_bottom_at_y(full.top() + TOOLBAR);
+    let (edit_rect, rest) = rest.split_top_bottom_at_y(rest.top() + EDIT_BAR);
+    let (shape_rect, rest) = rest.split_top_bottom_at_y(rest.top() + SHAPE_BAR);
+    let (rest, hints_rect) = rest.split_top_bottom_at_y(rest.bottom() - HINTS);
+    let (roll_rect, overview_rect) = rest.split_top_bottom_at_y(rest.bottom() - OVERVIEW);
+
+    let now = ui.input(|input| input.time);
+    match &analysis {
+        Some(analysis) => state.track_playhead(analysis, now),
+        None => {
+            state.stop_listening();
+            (state.cursor, state.moving) = (0.0, false);
+        }
+    }
+    state.hint = None;
+    toolbar(ui, toolbar_rect, state, analysis.as_deref());
+    edit_bar(ui, edit_rect, state, analysis.as_deref());
+    shape_bar(ui, shape_rect, state, analysis.as_deref());
+    let cursor = piano_roll(ui, roll_rect, state, analysis.clone());
+    overview(ui, overview_rect, state, analysis.as_deref());
+    hints(ui, hints_rect, cursor, state.hint, state.text);
 }
 
 /// The logo: a note of the piano roll, from the "in tune" green to the blue of the playhead,
@@ -463,6 +611,43 @@ fn capture_button(ui: &mut egui::Ui, text: &Strings, armed: bool, capturing: boo
     response
 }
 
+/// The button that plays the take from the plugin itself, or stops it.
+fn listen_button(ui: &mut egui::Ui, text: &Strings, listening: bool, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(text.listen_width, 26.0), sense);
+    let fill = match (enabled && response.hovered(), listening) {
+        (true, _) => BUTTON_HOVER,
+        (false, true) => mix(BUTTON, ACCENT, 0.22),
+        (false, false) => BUTTON,
+    };
+    let ink = if enabled { TEXT } else { mix(TEXT_DIM, BUTTON, 0.45) };
+    let icon = if enabled { ACCENT } else { ink };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, fill);
+    let centre = pos2(rect.left() + 16.0, rect.center().y);
+    if listening {
+        painter.rect_filled(Rect::from_center_size(centre, vec2(9.0, 9.0)), 1.5, icon);
+    } else {
+        painter.add(Shape::convex_polygon(
+            vec![
+                centre + vec2(-3.5, -5.5),
+                centre + vec2(5.5, 0.0),
+                centre + vec2(-3.5, 5.5),
+            ],
+            icon,
+            Stroke::NONE,
+        ));
+    }
+    painter.text(
+        pos2(rect.left() + 29.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        if listening { text.listen_stop } else { text.listen },
+        FontId::proportional(13.0),
+        ink,
+    );
+    response
+}
+
 fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
     let shared = state.shared.clone();
     let text = state.text;
@@ -512,6 +697,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             .clicked()
         {
             shared.listen_original.store(!original, Ordering::Relaxed);
+            state.resume();
         }
 
         // Transposition of the whole take: a menu of moves, each one a single undo step.
@@ -573,7 +759,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
                 .clicked()
             {
                 if let Some(analysis) = analysis {
-                    state.view = View::fit(analysis);
+                    state.view = View::fit(analysis, &state.shifts(analysis));
                 }
             }
             if button(ui, "+", 30.0, enabled).on_hover_text(text.zoom_in_tip).clicked() {
@@ -608,8 +794,7 @@ fn strength(ui: &mut egui::Ui, percent: &mut f32, enabled: bool, tip: &str) {
     .on_hover_text(tip);
 }
 
-/// Second bar: the scale, the global corrections, and the shape (drift, vibrato) of the selected
-/// note or, with no selection, of every note.
+/// Second bar: the scale and the global corrections.
 fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
     let shared = state.shared.clone();
     let text = state.text;
@@ -621,9 +806,6 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))));
     bar.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let caption = |ui: &mut egui::Ui, label: &str| {
-            ui.label(RichText::new(label).size(12.5).color(TEXT_DIM));
-        };
 
         // Scale. No caption: the two lists speak for themselves, and the bar is full.
         let mut scale = *state.scale.read();
@@ -696,22 +878,119 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             text.strength_tip,
         );
 
-        // Shape of the notes.
-        ui.add_space(2.0);
-        let target = state.selected.filter(|&index| index < notes);
-        let (mut drift, mut vibrato) = {
-            let edits = shared.edits.lock();
-            match target {
-                Some(index) => (edits.note(index).drift, edits.note(index).vibrato),
-                None if notes > 0 => {
-                    let mean = |amounts: &[f32]| amounts.iter().sum::<f32>() / amounts.len().max(1) as f32;
-                    (mean(&edits.drift), mean(&edits.vibrato))
-                }
-                None => (1.0, 1.0),
-            }
+        // Listening from the plugin itself, wherever the host's playhead is.
+        ui.add_space(6.0);
+        let (separator, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+        ui.painter().rect_filled(separator, 0.0, Color32::from_rgb(52, 56, 67));
+        ui.add_space(6.0);
+        let host_plays = shared.playing.load(Ordering::Relaxed);
+        let can_listen = analysis.is_some() && !capturing && !host_plays;
+        let tip = if state.listening {
+            text.listen_stop_tip
+        } else {
+            text.listen_tip
         };
-        (drift, vibrato) = ((drift * 100.0).round(), (vibrato * 100.0).round());
-        let shown = (drift, vibrato);
+        let listen = listen_button(ui, text, state.listening, can_listen);
+        locate(ui, text.listen, listen.rect);
+        let listen =
+            listen
+                .on_hover_text(tip)
+                .on_disabled_hover_text(if host_plays { text.listen_host_tip } else { tip });
+        if let (true, Some(analysis)) = (listen.clicked(), analysis) {
+            if state.listening {
+                state.stop_listening();
+            } else {
+                // From the end, there is nothing left to hear: start over.
+                let from = if state.cursor > analysis.duration() - 0.05 {
+                    0.0
+                } else {
+                    state.cursor
+                };
+                let now = ui.input(|input| input.time);
+                state.listen_from(analysis, from, now);
+            }
+        }
+        if let Some(analysis) = analysis {
+            let clock = |seconds: f32| {
+                let tenths = (seconds.max(0.0) * 10.0).round() as u32;
+                format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+            };
+            let color = if state.moving { PLAYHEAD } else { TEXT_DIM };
+            ui.label(
+                RichText::new(format!("{} / {}", clock(state.cursor), clock(analysis.duration())))
+                    .font(FontId::monospace(12.0))
+                    .color(color),
+            );
+        }
+    });
+}
+
+/// Notes where a control was drawn, under its label, for the tests that drive the interface.
+fn locate(ui: &egui::Ui, label: &str, rect: Rect) {
+    if cfg!(test) {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::new(("located", label)), rect));
+    }
+}
+
+/// One setting of the selected note, or of every note: its caption and its slider, in percent.
+fn amount_slider(ui: &mut egui::Ui, label: &str, value: &mut f32, most: f32, enabled: bool, tip: &str, off_tip: &str) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.label(RichText::new(label).size(12.5).color(TEXT_DIM));
+        let slider = ui
+            .add(egui::Slider::new(value, 0.0..=most).suffix(" %").fixed_decimals(0))
+            .on_hover_text(tip)
+            .on_disabled_hover_text(off_tip);
+        locate(ui, label, slider.rect);
+    });
+}
+
+/// Third bar: how the selected note sounds or, with no selection, every note. Its shape (drift,
+/// vibrato) and, for a note taken far down, its timbre and its breath.
+fn shape_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
+    let shared = state.shared.clone();
+    let text = state.text;
+    let capturing = shared.capturing.load(Ordering::Acquire);
+    let notes = analysis.map_or(0, |a| a.notes.len());
+    let editable = notes > 0 && !capturing;
+    ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(26, 28, 34));
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        stroke(1.0, Color32::from_rgb(36, 39, 47)),
+    );
+
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))));
+    bar.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().slider_width = 76.0;
+        let target = state.selected.filter(|&index| index < notes);
+        let range = match target {
+            Some(index) => index..index + 1,
+            None => 0..notes,
+        };
+        // What the sliders show: the settings of the note, or their mean over all the notes.
+        let (before, deep) = {
+            let edits = shared.edits.lock();
+            let mean = |amounts: &[f32]| {
+                let chosen = amounts.get(range.clone()).unwrap_or(&[]);
+                if chosen.is_empty() {
+                    100.0
+                } else {
+                    (chosen.iter().sum::<f32>() / chosen.len() as f32 * 100.0).round()
+                }
+            };
+            (
+                [
+                    mean(&edits.drift),
+                    mean(&edits.vibrato),
+                    mean(&edits.timbre),
+                    mean(&edits.breath),
+                ],
+                range.clone().any(|index| edits.note(index).deep()),
+            )
+        };
+        let mut after = before;
+
         let whose = match (target, analysis) {
             (Some(index), Some(analysis)) => {
                 let pitch = analysis.notes[index].pitch + shared.edits.lock().note(index).shift;
@@ -719,47 +998,71 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
             }
             _ => text.all_notes.to_owned(),
         };
-        ui.label(
-            RichText::new(whose)
-                .size(12.5)
-                .color(if editable { TEXT } else { TEXT_DIM }),
+        let (label, _) = ui.allocate_exact_size(vec2(text.whose_width, 22.0), Sense::hover());
+        ui.painter().text(
+            label.left_center(),
+            Align2::LEFT_CENTER,
+            whose,
+            FontId::proportional(12.5),
+            if editable { TEXT } else { TEXT_DIM },
         );
-        ui.add_enabled_ui(editable, |ui| {
-            ui.spacing_mut().slider_width = 40.0;
-            caption(ui, text.drift);
-            ui.add(
-                egui::Slider::new(&mut drift, 0.0..=100.0)
-                    .suffix(" %")
-                    .fixed_decimals(0),
-            )
-            .on_hover_text(text.drift_tip);
-            caption(ui, text.vibrato);
-            ui.add(
-                egui::Slider::new(&mut vibrato, 0.0..=100.0)
-                    .suffix(" %")
-                    .fixed_decimals(0),
-            )
-            .on_hover_text(text.vibrato_tip);
-        });
 
-        if editable && (drift, vibrato) != shown {
+        let [drift, vibrato, timbre, breath] = &mut after;
+        amount_slider(ui, text.drift, drift, 100.0, editable, text.drift_tip, text.drift_tip);
+        amount_slider(
+            ui,
+            text.vibrato,
+            vibrato,
+            100.0,
+            editable,
+            text.vibrato_tip,
+            text.vibrato_tip,
+        );
+        // The timbre and the breath are only heard on notes taken far down: elsewhere their
+        // sliders rest, and say why.
+        ui.add_space(4.0);
+        let (separator, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+        ui.painter().rect_filled(separator, 0.0, Color32::from_rgb(52, 56, 67));
+        ui.add_space(4.0);
+        let most = MAX_TONE * 100.0;
+        amount_slider(
+            ui,
+            text.timbre,
+            timbre,
+            most,
+            editable && deep,
+            text.timbre_tip,
+            text.tone_off_tip,
+        );
+        amount_slider(
+            ui,
+            text.breath,
+            breath,
+            most,
+            editable && deep,
+            text.breath_tip,
+            text.tone_off_tip,
+        );
+
+        if editable && after != before {
             // One slider gesture = a single undo step.
             if !state.shaping {
                 shared.push_undo();
                 state.shaping = true;
             }
-            let range = match target {
-                Some(index) => index..index + 1,
-                None => 0..notes,
+            // Only the setting that moved is written: with no selection, the others keep the
+            // value each note had.
+            let amount = |which: usize, kept: f32| {
+                if after[which] != before[which] {
+                    after[which] / 100.0
+                } else {
+                    kept
+                }
             };
             for index in range {
                 let current = shared.edits.lock().note(index);
-                let amount = |before: f32, after: f32, kept: f32| if before != after { after / 100.0 } else { kept };
-                shared.set_shape(
-                    index,
-                    amount(shown.0, drift, current.drift),
-                    amount(shown.1, vibrato, current.vibrato),
-                );
+                shared.set_shape(index, amount(0, current.drift), amount(1, current.vibrato));
+                shared.set_tone(index, amount(2, current.timbre), amount(3, current.breath));
             }
         }
         // Rendering waits for the end of the gesture (button released, entry confirmed).
@@ -789,8 +1092,16 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         (None, _) => false,
     };
     if is_new {
-        state.view = View::fit(analysis.as_ref().unwrap());
+        let take = analysis.as_ref().unwrap();
+        state.view = View::fit(take, &state.shifts(take));
         state.selected = None;
+        state.stop_listening();
+        state.cursor = 0.0;
+        // TESSITURE_DEMO=listen plays the take from the plugin at once, a little way in.
+        if std::env::var("TESSITURE_DEMO").as_deref() == Ok("listen") {
+            let now = ui.input(|input| input.time);
+            state.listen_from(take, 1.2, now);
+        }
         // A take that was just captured changes the project; a reloaded one does not.
         if std::mem::take(&mut state.captured) {
             state.changed.store(true, Ordering::Relaxed);
@@ -811,11 +1122,27 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     let mut shifts = analysis.as_ref().map_or_else(Vec::new, |a| state.shifts(a));
     if let Some(analysis) = &analysis {
         let map = state.time_map(analysis);
-        let on_note = edit_notes(ui, &response, area, state, analysis, &mut shifts, &map);
+        // A gesture that starts in the ruler moves the playhead, and nothing else.
+        let seeking = seek(ui, &response, rect, area, state, analysis);
+        let on_note = !seeking && edit_notes(ui, &response, area, state, analysis, &mut shifts, &map);
         if state.menu.is_some() {
             response.context_menu(|ui| note_menu(ui, state, analysis));
         }
-        navigate(ui, &response, area, &mut state.view, analysis, !on_note);
+        navigate(
+            ui,
+            &response,
+            area,
+            &mut state.view,
+            analysis,
+            &shifts,
+            !on_note && !seeking,
+        );
+        // The view turns its page when the playhead leaves it, unless the user holds it.
+        let held = ui.input(|input| input.pointer.any_down());
+        let visible = state.view.t0..=state.view.t0 + state.view.t_span;
+        if state.moving && !held && !visible.contains(&state.cursor) {
+            state.view.t0 = state.cursor - 0.08 * state.view.t_span;
+        }
         state.view.clamp(duration);
     } else {
         state.view = View::DEFAULT;
@@ -917,27 +1244,26 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         }
     }
 
-    // Host playhead.
-    if state.shared.playing.load(Ordering::Relaxed) {
-        let position = state.shared.play_pos.load(Ordering::Relaxed) - analysis.start_pos;
-        let t = position as f32 / analysis.sample_rate;
-        if (0.0..=duration).contains(&t) {
-            let x = view.x(area, t);
-            let ruler = painter.with_clip_rect(Rect::from_min_max(pos2(area.left(), rect.top()), rect.max));
-            ruler.line_segment(
-                [pos2(x, rect.top() + 8.0), pos2(x, area.bottom())],
-                stroke(1.5, PLAYHEAD),
-            );
-            ruler.add(Shape::convex_polygon(
-                vec![
-                    pos2(x - 5.0, rect.top() + 6.0),
-                    pos2(x + 5.0, rect.top() + 6.0),
-                    pos2(x, rect.top() + 14.0),
-                ],
-                PLAYHEAD,
-                Stroke::NONE,
-            ));
-        }
+    // The playhead: bright while the take is played, by the host or by the plugin, and dimmed
+    // where it waits otherwise.
+    {
+        let color = if state.moving {
+            PLAYHEAD
+        } else {
+            mix(PLAYHEAD, BACKGROUND, 0.45)
+        };
+        let x = view.x(area, state.cursor);
+        let ruler = painter.with_clip_rect(Rect::from_min_max(pos2(area.left(), rect.top()), rect.max));
+        ruler.line_segment([pos2(x, rect.top() + 8.0), pos2(x, area.bottom())], stroke(1.5, color));
+        ruler.add(Shape::convex_polygon(
+            vec![
+                pos2(x - 5.5, rect.top() + 4.0),
+                pos2(x + 5.5, rect.top() + 4.0),
+                pos2(x, rect.top() + 13.0),
+            ],
+            color,
+            Stroke::NONE,
+        ));
     }
 
     if let (Some(index), Some(p)) = (hovered, pointer) {
@@ -1060,7 +1386,9 @@ fn edit_notes(
     if just_pressed && response.is_pointer_button_down_on() {
         match pressed_note {
             Some(note) => state.audition(note),
-            None => state.shared.stop_audition(),
+            // Not the take being played from the plugin: that one has its own button.
+            None if !state.listening => state.shared.stop_audition(),
+            None => {}
         }
     }
 
@@ -1244,10 +1572,11 @@ fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
         });
         ui.close_menu();
     }
-    if item(ui, text.menu_restore, !edit.is_none()) {
+    if item(ui, text.menu_restore, edit != NoteEdit::NONE) {
         done(state, &|| {
             shared.set_shift(index, 0.0);
             shared.set_shape(index, 1.0, 1.0);
+            shared.set_tone(index, 1.0, 1.0);
             shared.set_time(index, 0.0);
             true
         });
@@ -1255,12 +1584,84 @@ fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
     }
 }
 
+/// Shortest time between two places asked for while the playhead is dragged, in seconds.
+const SEEK_PAUSE_SECONDS: f64 = 0.07;
+
+/// Moving the playhead: a click or a drag in the ruler puts it there, a double-click plays the take
+/// from there. Returns true when the current gesture is about the playhead, so that it neither
+/// pans the view nor touches a note.
+fn seek(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rect: Rect,
+    area: Rect,
+    state: &mut State,
+    analysis: &Analysis,
+) -> bool {
+    let ruler = Rect::from_min_max(pos2(area.left(), rect.top()), pos2(rect.right(), area.top()));
+    let (press, latest, now) = ui.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos(), input.time));
+    let host_plays = state.shared.playing.load(Ordering::Relaxed);
+    let pressed = response.is_pointer_button_down_on() && press.is_some_and(|origin| ruler.contains(origin));
+    // The frame after the button is let go still belongs to the gesture: it is the one that tells
+    // a click from a double-click.
+    let released = state.seeking.is_some() && !pressed;
+    let asked = state.seeking.unwrap_or((f32::NAN, f64::NEG_INFINITY));
+    state.seeking = pressed.then_some(asked);
+    let over = response.hover_pos().is_some_and(|pointer| ruler.contains(pointer));
+    if over || pressed {
+        state.hint = Some(if host_plays {
+            state.text.ruler_host_hint
+        } else {
+            state.text.ruler_hint
+        });
+        if !host_plays {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+    }
+    if !pressed && !released {
+        return false;
+    }
+    // While the host plays, its playhead is the one that counts, and a plugin cannot move it.
+    if host_plays {
+        return true;
+    }
+    let Some(pointer) = latest else {
+        return true;
+    };
+    let seconds = state.view.time_at(area, pointer.x).clamp(0.0, analysis.duration());
+    if response.double_clicked() {
+        state.listen_from(analysis, seconds, now);
+        return true;
+    }
+    state.cursor = seconds;
+    if state.listening {
+        // The sound follows the playhead, a few times per second and once more where it is let go.
+        let (asked, at) = asked;
+        let due = now - at >= SEEK_PAUSE_SECONDS || released;
+        if asked != seconds && due {
+            state.listen_from(analysis, seconds, now);
+            if pressed {
+                state.seeking = Some((seconds, now));
+            }
+        }
+    }
+    true
+}
+
 /// Wheel: vertical scroll, Shift + wheel: horizontal scroll, Ctrl + wheel: time zoom (with Shift:
 /// pitch zoom), drag: pan the view, double-click: show all.
-fn navigate(ui: &egui::Ui, response: &egui::Response, area: Rect, view: &mut View, analysis: &Analysis, free: bool) {
+fn navigate(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    area: Rect,
+    view: &mut View,
+    analysis: &Analysis,
+    shifts: &[f32],
+    free: bool,
+) {
     // `free` is false when the current click or drag is about a note.
     if free && response.double_clicked() {
-        *view = View::fit(analysis);
+        *view = View::fit(analysis, shifts);
     }
     if free && response.dragged() {
         let delta = response.drag_delta();
@@ -1751,6 +2152,18 @@ fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
         egui::StrokeKind::Inside,
     );
 
+    // The playhead.
+    let x = x_of(state.cursor.clamp(0.0, duration));
+    let color = if state.moving {
+        PLAYHEAD
+    } else {
+        mix(PLAYHEAD, BACKGROUND, 0.45)
+    };
+    painter.line_segment(
+        [pos2(x, rect.top() + 2.0), pos2(x, rect.bottom() - 2.0)],
+        stroke(1.5, color),
+    );
+
     if response.dragged() || response.clicked() {
         if let Some(pointer) = response.interact_pointer_pos() {
             let t = (pointer.x - inner.left()) / inner.width() * duration;
@@ -1760,7 +2173,7 @@ fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
     }
 }
 
-fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, text: &Strings) {
+fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, over: Option<&str>, text: &Strings) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, PANEL);
     let font = FontId::proportional(11.5);
@@ -1792,11 +2205,16 @@ fn hints(ui: &mut egui::Ui, rect: Rect, cursor: Option<(f32, f32)>, text: &Strin
     // resizing.
     let right = pos2(rect.right() - 26.0, middle);
     let line = match cursor {
+        _ if over.is_some() => over.unwrap_or_default().to_owned(),
         Some((t, _)) if t.is_nan() => text.note_gestures.to_owned(),
         Some((t, pitch)) => format!("{}   ·   {:.2} s", note_name(pitch.round() as i32), t.max(0.0)),
         None => text.gestures.to_owned(),
     };
-    let color = if cursor.is_some() { TEXT } else { TEXT_DIM };
+    let color = if cursor.is_some() || over.is_some() {
+        TEXT
+    } else {
+        TEXT_DIM
+    };
     if x + 20.0 < right.x {
         painter
             .with_clip_rect(Rect::from_min_max(pos2(x + 10.0, rect.top()), rect.max))
@@ -1811,4 +2229,351 @@ fn note_name(midi: i32) -> String {
         NOTE_NAMES[midi.rem_euclid(12) as usize],
         midi.div_euclid(12) - 2
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::AuditionPlayer;
+    use parking_lot::Mutex;
+
+    /// The interface without a window or a host: frames are drawn into nothing, the pointer is
+    /// moved by hand, and the audio thread runs when asked.
+    struct Rig {
+        context: egui::Context,
+        state: State,
+        tasks: Arc<Mutex<Vec<Task>>>,
+        /// How many times the playback was recomputed.
+        renders: usize,
+        player: AuditionPlayer,
+        time: f64,
+    }
+
+    impl Rig {
+        /// The demo melody, with `prepare` applied before the interface first sees it.
+        fn new(prepare: impl FnOnce(&Shared)) -> Self {
+            let plugin = Tessiture::default();
+            let shared = plugin.shared.clone();
+            shared.load_demo();
+            prepare(&shared);
+            shared.render();
+            let tasks = Arc::new(Mutex::new(Vec::new()));
+            let queue = tasks.clone();
+            let state = State::new(
+                shared,
+                Arc::new(RwLock::new("en".to_owned())),
+                Arc::new(move |task| queue.lock().push(task)),
+                Arc::new(RwLock::new(Scale::default())),
+                plugin.params.clone(),
+            );
+            let mut rig = Self {
+                context: egui::Context::default(),
+                state,
+                tasks,
+                renders: 0,
+                player: AuditionPlayer::default(),
+                time: 0.0,
+            };
+            // The first frames lay the interface out: a pointer only finds what was drawn before.
+            rig.frame(Vec::new());
+            rig.frame(Vec::new());
+            rig
+        }
+
+        fn analysis(&self) -> Arc<Analysis> {
+            self.state.shared.analysis.lock().clone().unwrap()
+        }
+
+        /// One frame, a sixtieth of a second after the last, then the tasks it handed to the
+        /// host.
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(940.0, 600.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            self.time += 1.0 / 60.0;
+            let state = &mut self.state;
+            let _ = self.context.run(input, |context| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(context, |ui| frame(ui, state));
+            });
+            for task in std::mem::take(&mut *self.tasks.lock()) {
+                match task {
+                    Task::Analyze => {}
+                    Task::Render => {
+                        self.renders += 1;
+                        self.state.shared.render();
+                    }
+                    Task::Audition => self.state.shared.audition(),
+                }
+            }
+        }
+
+        fn button(&mut self, at: Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn click(&mut self, at: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.button(at, true);
+            self.button(at, false);
+        }
+
+        /// Presses at `from` and moves to `to` in small steps; the button is still down after.
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.button(from, true);
+            for step in 1..=12 {
+                let at = from + (to - from) * (step as f32 / 12.0);
+                self.frame(vec![egui::Event::PointerMoved(at)]);
+            }
+        }
+
+        /// What the audio thread does during `seconds`, with the transport as the host left it.
+        /// The clock of the interface moves on by as much.
+        fn audio(&mut self, seconds: f32) {
+            self.time += seconds as f64;
+            let shared = &self.state.shared;
+            let playing = shared.playing.load(Ordering::Relaxed);
+            let mut output = vec![0.0f32; (seconds * 48_000.0) as usize];
+            let audition = shared.audition.lock();
+            for block in output.chunks_mut(256) {
+                let position = self.player.process(&audition, playing, &mut [block]);
+                shared
+                    .listen_pos
+                    .store(position.map_or(-1, |at| at as i64), Ordering::Relaxed);
+            }
+        }
+
+        /// The point of the ruler above instant `seconds` of the take.
+        fn ruler(&self, seconds: f32) -> Pos2 {
+            let top = TOOLBAR + EDIT_BAR + SHAPE_BAR;
+            let area = Rect::from_min_max(pos2(GUTTER, top + RULER), pos2(940.0, 600.0 - HINTS - OVERVIEW));
+            pos2(self.state.view.x(area, seconds), top + RULER / 2.0)
+        }
+
+        /// Where the control drawn under `label` is.
+        fn located(&self, label: &str) -> Rect {
+            self.context
+                .data(|data| data.get_temp(egui::Id::new(("located", label))))
+                .unwrap_or_else(|| panic!("{label} was not drawn"))
+        }
+
+        /// The place in the take the plugin is asked to play from, in seconds.
+        fn playing_from(&self) -> Option<f32> {
+            let audition = self.state.shared.audition.lock();
+            audition
+                .origin
+                .filter(|_| audition.channels.first().is_some_and(|channel| !channel.is_empty()))
+                .map(|origin| origin as f32 / 48_000.0)
+        }
+    }
+
+    /// A click in the ruler puts the playhead there and a drag carries it along, without panning
+    /// the view, selecting a note or making a sound.
+    #[test]
+    fn the_playhead_is_placed_and_dragged_in_the_ruler() {
+        let mut rig = Rig::new(|_| {});
+        let view = (rig.state.view.t0, rig.state.view.p0);
+        assert_eq!(rig.state.cursor, 0.0);
+
+        rig.click(rig.ruler(3.0));
+        assert!((rig.state.cursor - 3.0).abs() < 0.02, "{}", rig.state.cursor);
+
+        rig.drag(rig.ruler(1.0), rig.ruler(5.5));
+        assert!((rig.state.cursor - 5.5).abs() < 0.02, "{}", rig.state.cursor);
+        // Carried past the end of the take, it stops there.
+        let end = rig.analysis().duration();
+        rig.frame(vec![egui::Event::PointerMoved(rig.ruler(end + 3.0))]);
+        assert_eq!(rig.state.cursor, end);
+        rig.button(rig.ruler(end + 3.0), false);
+        rig.frame(Vec::new());
+
+        assert_eq!((rig.state.view.t0, rig.state.view.p0), view);
+        assert!(!rig.state.listening && !rig.state.moving && rig.state.selected.is_none());
+        assert_eq!(rig.playing_from(), None);
+        assert_eq!(rig.renders, 0);
+
+        // Below the ruler, the same gesture pans the view and leaves the playhead alone.
+        let below = |seconds: f32| rig.ruler(seconds) + vec2(0.0, 300.0);
+        let (from, to) = (below(2.05), below(1.0));
+        rig.drag(from, to);
+        rig.button(to, false);
+        assert_eq!(rig.state.cursor, end);
+        assert!(rig.state.view.t0 > view.0);
+    }
+
+    /// A double-click in the ruler plays the take from there; dragging the playhead while it
+    /// plays goes back or jumps ahead; at the end of the take it stops by itself.
+    #[test]
+    fn the_take_is_played_from_the_playhead_and_follows_it() {
+        let mut rig = Rig::new(|_| {});
+        let at = rig.ruler(2.0);
+        rig.click(at);
+        rig.click(at);
+        assert!(rig.state.listening);
+        let from = rig.playing_from().expect("the take is played");
+        assert!((from - 2.0).abs() < 0.02, "{from}");
+
+        rig.audio(0.5);
+        rig.frame(Vec::new());
+        assert!(rig.state.moving);
+        assert!((rig.state.cursor - (from + 0.5)).abs() < 0.01, "{}", rig.state.cursor);
+
+        // Back to the first second, by dragging the playhead: the sound follows.
+        let (grabbed, dropped) = (rig.ruler(rig.state.cursor), rig.ruler(1.0));
+        rig.drag(grabbed, dropped);
+        assert!((rig.state.cursor - 1.0).abs() < 0.02, "held at {}", rig.state.cursor);
+        rig.button(dropped, false);
+        rig.frame(Vec::new());
+        let from = rig.playing_from().expect("the take is still played");
+        assert!((from - 1.0).abs() < 0.02, "{from}");
+        rig.audio(0.25);
+        rig.frame(Vec::new());
+        assert!(rig.state.listening && rig.state.moving);
+        assert!((rig.state.cursor - (from + 0.25)).abs() < 0.01, "{}", rig.state.cursor);
+
+        // An edit made meanwhile is heard without losing the place.
+        rig.state.shared.set_shift(0, 2.0);
+        rig.state.render();
+        rig.frame(Vec::new());
+        assert_eq!(rig.renders, 1);
+        let resumed = rig.playing_from().expect("the take goes on");
+        assert!((resumed - (from + 0.25)).abs() < 0.01, "{resumed}");
+
+        // To the end of the take: the plugin falls silent and the button is ready again.
+        rig.audio(rig.analysis().duration());
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        assert!(!rig.state.listening && !rig.state.moving);
+    }
+
+    /// The button plays from the playhead and stops there; from the end, it starts over.
+    #[test]
+    fn the_listen_button_plays_and_stops() {
+        let mut rig = Rig::new(|_| {});
+        rig.click(rig.ruler(4.0));
+        let button = rig.located(rig.state.text.listen).center();
+        rig.click(button);
+        assert!(rig.state.listening);
+        let from = rig.playing_from().expect("the take is played");
+        assert!((from - 4.0).abs() < 0.02, "{from}");
+        rig.audio(0.3);
+        rig.frame(Vec::new());
+
+        rig.click(button);
+        assert!(!rig.state.listening);
+        assert_eq!(rig.playing_from(), None);
+        rig.audio(0.1);
+        rig.frame(Vec::new());
+        assert!(!rig.state.moving);
+        assert!((rig.state.cursor - (from + 0.3)).abs() < 0.01, "{}", rig.state.cursor);
+
+        let end = rig.analysis().duration();
+        rig.click(rig.ruler(end + 0.1));
+        assert_eq!(rig.state.cursor, end);
+        rig.click(button);
+        assert_eq!(rig.playing_from(), Some(0.0));
+    }
+
+    /// While the host plays, its playhead is the one shown: the plugin neither moves it nor plays
+    /// over it.
+    #[test]
+    fn the_host_leads_while_it_plays() {
+        let mut rig = Rig::new(|_| {});
+        let analysis = rig.analysis();
+        let shared = rig.state.shared.clone();
+        rig.click(rig.ruler(2.0));
+        rig.click(rig.ruler(2.0));
+        assert!(rig.state.listening);
+
+        shared.playing.store(true, Ordering::Relaxed);
+        shared
+            .play_pos
+            .store(analysis.start_pos + 4 * 48_000, Ordering::Relaxed);
+        rig.audio(0.1);
+        rig.frame(Vec::new());
+        assert!(!rig.state.listening && rig.state.moving);
+        assert_eq!(rig.state.cursor, 4.0);
+
+        rig.click(rig.ruler(1.0));
+        rig.click(rig.ruler(1.0));
+        rig.click(rig.located(rig.state.text.listen).center());
+        assert!(!rig.state.listening);
+        assert_eq!(rig.state.cursor, 4.0);
+
+        // The host stops: the playhead stays where it stopped, and the plugin can play again.
+        shared.playing.store(false, Ordering::Relaxed);
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        assert!(!rig.state.moving);
+        assert_eq!(rig.state.cursor, 4.0);
+        rig.click(rig.located(rig.state.text.listen).center());
+        assert_eq!(rig.playing_from(), Some(4.0));
+    }
+
+    /// The timbre and breath sliders act on the notes taken far down, each on its own setting, in
+    /// one undo step and one rendering per gesture. With no such note, they rest.
+    #[test]
+    fn the_timbre_and_breath_sliders_set_the_notes_taken_far_down() {
+        let mut rig = Rig::new(|shared| {
+            assert!(shared.transpose_all(-12.0));
+        });
+        let shared = rig.state.shared.clone();
+        let notes = rig.analysis().notes.len();
+        let rail = |rig: &Rig, label: &str, share: f32| {
+            let slider = rig.located(label);
+            pos2(slider.left() + 2.0 + share * 72.0, slider.center().y)
+        };
+
+        let (from, to) = (rail(&rig, "Timbre", 0.5), rail(&rig, "Timbre", 1.0));
+        rig.drag(from, to);
+        rig.button(to, false);
+        rig.frame(Vec::new());
+        {
+            let edits = shared.edits.lock();
+            assert!(edits.timbre.iter().all(|&timbre| timbre > 1.9), "{:?}", edits.timbre);
+            assert_eq!(edits.breath, vec![1.0; notes]);
+            assert!(edits.can_undo());
+        }
+        assert_eq!(rig.renders, 1);
+
+        // The breath of one note only, once it is selected.
+        rig.state.selected = Some(3);
+        rig.frame(Vec::new());
+        let (from, to) = (rail(&rig, "Breath", 0.5), rail(&rig, "Breath", 0.0));
+        rig.drag(from, to);
+        rig.button(to, false);
+        rig.frame(Vec::new());
+        {
+            let edits = shared.edits.lock();
+            assert!(edits.breath[3] < 0.1, "{:?}", edits.breath);
+            assert!((0..notes)
+                .filter(|&note| note != 3)
+                .all(|note| edits.breath[note] == 1.0));
+            assert!(edits.timbre.iter().all(|&timbre| timbre > 1.9));
+        }
+        assert_eq!(rig.renders, 2);
+        shared.undo();
+        shared.undo();
+        assert_eq!(shared.edits.lock().timbre, vec![1.0; notes]);
+        assert_eq!(shared.edits.lock().breath, vec![1.0; notes]);
+
+        // A take left where it was sung: nothing to set.
+        let mut rig = Rig::new(|_| {});
+        let (from, to) = (rail(&rig, "Timbre", 0.5), rail(&rig, "Timbre", 1.0));
+        rig.drag(from, to);
+        rig.button(to, false);
+        rig.frame(Vec::new());
+        assert_eq!(rig.state.shared.edits.lock().timbre, vec![1.0; notes]);
+        assert_eq!(rig.renders, 0);
+    }
 }

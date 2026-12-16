@@ -28,6 +28,9 @@ pub struct Tessiture {
     capturing: bool,
     /// Plays the note the user clicks or drags, while the transport is stopped.
     audition: AuditionPlayer,
+    /// The transport is taken as stopped whatever the host says: only set by a demo mode, where
+    /// the standalone build has no transport to stop.
+    stopped: bool,
 }
 
 #[derive(Params)]
@@ -65,7 +68,10 @@ impl Default for Tessiture {
     fn default() -> Self {
         let shared = Arc::new(Shared::new());
         // To work on the interface without a host: TESSITURE_DEMO=1 preloads a melody,
-        // TESSITURE_DEMO=arm arms the take at startup, TESSITURE_DEMO=edit moves some notes.
+        // TESSITURE_DEMO=arm arms the take at startup, TESSITURE_DEMO=edit moves some notes,
+        // TESSITURE_DEMO=low takes the melody an octave down and holds the transport stopped, as it
+        // is when the take is listened to from the plugin; TESSITURE_DEMO=listen also starts
+        // playing it from the plugin.
         match std::env::var("TESSITURE_DEMO").as_deref() {
             Ok("arm") => shared.armed.store(true, Ordering::Release),
             Ok("empty") | Err(_) => {}
@@ -86,6 +92,12 @@ impl Default for Tessiture {
                     shared.set_time(9, -0.07);
                     shared.render();
                 }
+            }
+            // The take moved an octave down: the timbre and the breath settings are live.
+            Ok("low" | "listen") => {
+                shared.load_demo();
+                shared.transpose_all(-12.0);
+                shared.render();
             }
             Ok(_) => shared.load_demo(),
         }
@@ -119,6 +131,7 @@ impl Default for Tessiture {
             capture,
             capturing: false,
             audition: AuditionPlayer::default(),
+            stopped: matches!(std::env::var("TESSITURE_DEMO").as_deref(), Ok("low" | "listen")),
         }
     }
 }
@@ -209,7 +222,7 @@ impl Plugin for Tessiture {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let transport = context.transport();
-        let playing = transport.playing;
+        let playing = transport.playing && !self.stopped;
         let position = transport.pos_samples().unwrap_or(0);
         self.shared.playing.store(playing, Ordering::Relaxed);
         self.shared.play_pos.store(position, Ordering::Relaxed);
@@ -268,8 +281,13 @@ impl Plugin for Tessiture {
 
         // The note clicked or dragged in the interface, on top of whatever passes through.
         if let Some(audition) = self.shared.audition.try_lock() {
-            self.audition
+            let heard = self
+                .audition
                 .process(&audition, playing || self.capturing, buffer.as_slice());
+            // Where the take is being played from the plugin itself, for the interface.
+            self.shared
+                .listen_pos
+                .store(heard.map_or(-1, |position| position as i64), Ordering::Relaxed);
         }
 
         // With a take loaded, the host must keep calling even when the input is silent and the

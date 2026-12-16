@@ -51,8 +51,12 @@ From top to bottom:
   notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
 - **Edit bar.** The scale (two lists, root and type), **Correct all** for pitch, **Quantize** for
-  timing, each with its strength in percent, and the **Drift** and **Vibrato** sliders.
-- **Piano roll.** The keyboard on the left, the time ruler at the top, the notes in the middle.
+  timing, each with its strength in percent, then the **Listen** button and the position of the
+  playback cursor in the take.
+- **Note bar.** The note being acted on (or "All notes") and its four sliders: **Drift**,
+  **Vibrato**, **Timbre** and **Breath**.
+- **Piano roll.** The keyboard on the left, the time ruler at the top with the playback cursor, the
+  notes in the middle.
 - **Overview.** The whole take in miniature. The frame shows the visible part.
 - **Help bar.** The colour legend on the left, and on the right the pointer position or a reminder
   of the available gestures.
@@ -145,8 +149,9 @@ opening the menu again.
 A choice is greyed out when it would take a note too far: a note never goes further than an octave
 and a semitone from its original pitch. Breaths and unpitched consonants stay as they are.
 
-Downwards, a full octave holds its pitch but can still sound processed. Upwards, an octave may leave a trace of the original octave
-here and there (see the known limits).
+Downwards, a full octave holds its pitch but can still sound processed: the **Timbre** and
+**Breath** sliders are there to adjust it by ear (see below). Upwards, an octave may leave a trace
+of the original octave here and there (see the known limits).
 
 ## Drift and vibrato
 
@@ -157,6 +162,23 @@ two sliders set how much of the last two is kept. At **100%** the note stays as 
 
 The sliders act on the selected note (click it), or on **all notes** when none is selected (click
 empty space to deselect). The white curve shows the result before you even listen.
+
+### Timbre and breath of a note taken far down
+
+A voice moved more than three semitones down only sounds natural if two things follow it: its
+timbre and its breath. Two sliders set them, from **0%** to **200%**. At **100%** they are at the
+default setting, chosen by ear on a real voice.
+
+- **Timbre.** How far the resonances of the voice go down with the note. Towards **0%** the voice
+  keeps its original, thinner timbre, and can sound like an old, hoarse voice. Towards **200%** it
+  gets darker and larger.
+- **Breath.** How much breath is left between the pulses of the voice. Towards **0%** the sound is
+  cleaner but more synthetic, most of all on held notes. Towards **200%** the voice is breathier.
+
+Like the other two, these sliders act on the selected note, or on all notes when none is selected.
+They are greyed out as long as none of those notes is moved more than three semitones down: on the
+others they would not be heard. The result is computed when you release the slider, and can take a
+few seconds on a long take.
 
 ## Moving notes in time
 
@@ -213,8 +235,17 @@ Splitting or merging does not change the sound until you move something.
 
 ## Listening, comparing, undoing
 
-- **Listening.** Play the captured passage again. Tessiture replaces the sound of the track with the
-  corrected version, only where notes were changed. The rest passes through untouched.
+- **Listening in the song.** Play the captured passage again in the host. Tessiture replaces the
+  sound of the track with the corrected version, only where notes were changed. The rest passes
+  through untouched. The playback cursor then follows the host's playhead.
+- **Listening from the plugin.** While the host is stopped, the **Listen** button plays the take
+  alone from the playback cursor, without starting anything in the host, and **Stop** interrupts
+  it and leaves the cursor in place. To go back or ahead, click or drag in the time ruler at the
+  top of the piano roll: the cursor goes there, and the sound follows it if it is playing. A
+  double-click in the ruler plays from that point. A correction made while listening is heard as
+  soon as it is computed, without losing the place. Starting the host stops this playback. A
+  plugin cannot move the host's playhead: while the host plays, it leads, and the ruler moves
+  nothing.
 - **Original.** While this button is lit, you hear the take without the corrections. It is there for
   comparing, so remember to switch it off.
 - **Undo** reverts the last change, including a split, a merge or a "Correct all". You can undo
@@ -262,12 +293,17 @@ on every track.
 
 | On a note | Effect |
 |---|---|
-| Click | Select (for the Drift and Vibrato sliders) |
+| Click | Select (for the Drift, Vibrato, Timbre and Breath sliders) |
 | Drag up or down | Transpose, snapping to the scale |
 | Drag left or right | Move earlier or later, snapping to the tempo grid |
 | Alt + drag | The same gesture, without snapping |
 | Double-click | Snap to the scale |
 | Right-click | Menu: split, merge, snap, restore the original |
+
+| In the time ruler | Effect |
+|---|---|
+| Click or drag | Place the playback cursor; while listening, the sound follows it |
+| Double-click | Listen to the take from that point |
 
 ## Tips for a natural result
 

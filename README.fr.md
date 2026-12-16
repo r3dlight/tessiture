@@ -61,6 +61,9 @@ Ce qui a été vérifié à ce stade :
 - Calage sur une gamme : chromatique, majeure, mineure, mineure harmonique, pentatoniques, dans
   n'importe quelle tonalité.
 - Réglage de la dérive et du vibrato, note par note ou pour toute la prise.
+- Réglage du timbre et du souffle des notes descendues de plus de trois demi-tons.
+- Écoute de la prise depuis le plugin, hôte à l'arrêt, avec un curseur de lecture qu'on déplace
+  dans la règle pour revenir en arrière ou aller en avant.
 - Découpe et fusion de notes, pour rattraper une détection qui s'est trompée.
 - Décalage d'une note dans le temps, quand elle a été chantée en avance ou en retard.
 - Transposition qui conserve la durée et les formants (le timbre ne « monte » pas avec la note).
@@ -194,6 +197,9 @@ l'apparence se règle dans `docs/manual.css`).
 | **Annuler** | Revenir sur la dernière modification |
 | **Original** | Écouter la prise sans les corrections, pour comparer |
 | **Transposer** | Monter ou descendre toute la prise d'une octave ou d'un demi-ton |
+| **Écouter** / **Arrêter** | Jouer la prise depuis le curseur de lecture, hôte à l'arrêt, ou l'interrompre |
+| Clic ou glisser dans la règle du temps | Placer le curseur de lecture ; pendant l'écoute, le son le suit |
+| Double-clic dans la règle du temps | Écouter la prise depuis cet endroit |
 
 **Gamme.** Les deux listes à gauche de la deuxième barre choisissent la tonique et la gamme. Les
 notes de la gamme sont éclaircies dans la grille, et tout calage (glisser, double-clic, « Tout
@@ -205,6 +211,18 @@ elle reste telle qu'elle a été chantée, et à 0 % la dérive lente (une note 
 à peu) ou le vibrato disparaît. Ils agissent sur la note sélectionnée, ou sur toutes les notes quand
 aucune n'est sélectionnée. La courbe blanche montre le résultat. Les deux à 0 % donnent une note
 parfaitement droite qui sonne « robot », alors descendez par paliers.
+
+**Timbre et souffle.** Deux autres curseurs, de 0 % à 200 %, règlent le son des notes descendues de
+plus de trois demi-tons ; ils sont grisés tant qu'aucune note visée ne l'est. Le timbre dit à quel
+point les résonances de la voix descendent avec la note (vers 0 %, une voix plus fine qui peut
+sonner âgée et rauque ; vers 200 %, plus sombre et plus large). Le souffle dit combien de souffle
+est laissé entre les impulsions de la voix (vers 0 %, plus net mais plus synthétique ; vers 200 %,
+plus voilé). 100 % est le réglage par défaut.
+
+**Écouter depuis le plugin.** Hôte à l'arrêt, **Écouter** joue la prise seule à partir du curseur
+de lecture. Un clic ou un glisser dans la règle du temps déplace ce curseur, pendant l'écoute
+aussi : c'est ainsi qu'on revient en arrière ou qu'on saute en avant. Pendant que l'hôte joue, le
+curseur suit sa tête de lecture, qu'un plugin ne peut pas déplacer.
 
 **Couper et fusionner.** Quand la détection a réuni deux notes en une, ou coupé une note en deux, le
 menu du clic droit permet de la corriger. « Couper ici » coupe la note à l'endroit du clic. Chaque
@@ -293,9 +311,13 @@ l'hôte.
   trames des notes sortent à la hauteur voulue, et les autres surtout aux débuts et aux fins de
   notes, où aucune hauteur n'est lue. Le son garde un creux plus profond entre les impulsions de la
   voix qu'une voix chantée à cette hauteur (environ 21 dB contre 13 dB) : une octave entière vers le
-  grave s'entend donc encore comme un traitement. Le timbre descend avec la hauteur d'une quantité
-  fixe, pas encore réglable, et un tel passage demande environ la moitié de sa durée en calcul. Vers une octave au-dessus, quelques pour cent des
-  trames gardent une trace de l'octave d'origine.
+  grave s'entend donc encore comme un traitement. Le timbre et le souffle d'un tel passage se
+  règlent à l'oreille ; leurs valeurs par défaut ont été choisies sur une seule voix. Un tel passage
+  demande environ la moitié de sa durée en calcul. Vers une octave au-dessus, quelques pour cent
+  des trames gardent une trace de l'octave d'origine.
+- Un plugin ne peut pas déplacer la tête de lecture de l'hôte. Le curseur de lecture ne se déplace
+  donc à la souris que lorsque l'hôte est à l'arrêt, pour l'écoute depuis le plugin, qui ne joue
+  que la prise, sans les autres pistes.
 - La grille de tempo suppose un tempo et une mesure constants. Avec une automation de tempo, les
   lignes s'écartent de celles de l'hôte.
 - Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
@@ -392,12 +414,13 @@ anglais.
   est reposée à la nouvelle hauteur ; le reste, le souffle, est posé à part en grains courts pris
   un peu avant ou après leur place, pour que ce qu'il garde des périodes de la prise ne s'entende
   pas comme une hauteur. Il est posé 1,8 fois plus fort qu'il n'était, la dose préférée à l'oreille
-  sur une vraie prise.
+  sur une vraie prise, que le curseur Souffle de chaque note multiplie par 0 à 2.
 - **Timbre d'une voix très descendue.** Une voix qui chante une octave plus bas vient d'une gorge
   plus longue. Avec les résonances laissées en place, on entend une petite gorge aux cordes vocales
   lentes, c'est-à-dire une vieille voix rauque. Au-delà de trois demi-tons vers le grave, les
   résonances suivent donc la hauteur sur une partie du chemin : une octave plus bas, elles
-  descendent de 25 %, la dose préférée à l'oreille sur une vraie prise. La réponse du filtre de prédiction est lue aux fréquences déplacées puis
+  descendent de 25 %, la dose préférée à l'oreille sur une vraie prise, que le curseur Timbre de
+  chaque note multiplie par 0 à 2. La réponse du filtre de prédiction est lue aux fréquences déplacées puis
   ajustée de nouveau, toutes les 5 ms.
 - **Dérive et vibrato.** La courbe d'une note est décomposée en hauteur centrale, dérive (double
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
@@ -459,6 +482,8 @@ TESSITURE_DEMO=1     cargo run -- -b dummy   # mélodie de synthèse déjà anal
 TESSITURE_DEMO=arm   cargo run -- -b dummy   # prise armée, capture en cours
 TESSITURE_DEMO=empty cargo run -- -b dummy   # aucune prise
 TESSITURE_DEMO=edit  cargo run -- -b dummy   # notes déplacées, gamme de la mineur
+TESSITURE_DEMO=low   cargo run -- -b dummy   # prise une octave plus bas, transport à l'arrêt
+TESSITURE_DEMO=listen cargo run -- -b dummy  # la même, en cours d'écoute depuis le plugin
 TESSITURE_NO_HOVER=1 …                       # ignore le pointeur, pour les captures d'écran
 ```
 
