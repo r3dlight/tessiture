@@ -435,7 +435,10 @@ cargo test --lib
 
 `examples/diagnose.rs` analyses a WAV file, quantizes it on a grid at the given tempo and prints,
 note by note, the detected pitch, the time shift and how much the note is stretched. With a third
-argument it also writes the result as a 32-bit float WAV file, with the channels of the source. It is the quickest way to see what the engine does
+argument it also writes the result as a 32-bit float WAV file, with the channels of the source. A
+fourth argument retunes the take instead of quantizing it: a number of semitones transposes it
+whole, `snap` puts every note on the nearest semitone as "Correct all" does, and `zigzag` moves the
+notes two semitones up and down in turn, to hear the joins between tied notes. It is the quickest way to see what the engine does
 with a recording that sounds wrong.
 
 ```sh

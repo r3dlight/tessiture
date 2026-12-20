@@ -1,8 +1,10 @@
 //! Offline check of a recording: analyses a WAV file, shifts every note onto a tempo grid and
-//! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav] [semitones]
+//! reports what the engine would do. Usage: diagnose <in.wav> <bpm> [out.wav] [semitones|snap|zigzag]
 //!
 //! With `semitones`, the whole take is transposed instead of being put on the grid, and the pitch
-//! heard in the result is compared with the take's.
+//! heard in the result is compared with the take's. With `snap`, every note goes to the nearest
+//! semitone, as "Correct all" does; with `zigzag`, the notes go two semitones up and down in turn,
+//! which makes the joins between tied notes easy to hear.
 use std::{env, fs};
 use tessiture::analysis::analyze_channels;
 use tessiture::capture::quantize_offsets;
@@ -233,18 +235,26 @@ fn main() {
     };
     let step = 0.25;
     let offsets = quantize_offsets(&analysis, &vec![0.0; analysis.notes.len()], grid, step, 1.0);
-    let transpose: Option<f32> = args
-        .get(4)
-        .map(|semitones| semitones.parse().expect("semitones must be a number"));
-    let edits: Vec<NoteEdit> = match transpose {
-        Some(shift) => vec![
-            NoteEdit {
-                shift,
+    let mode = args.get(4).map(String::as_str);
+    let transpose: Option<f32> = mode
+        .filter(|mode| !matches!(*mode, "snap" | "zigzag"))
+        .map(|semitones| semitones.parse().expect("semitones must be a number, snap or zigzag"));
+    let retuned = |shift: &dyn Fn(usize, f32) -> f32| -> Vec<NoteEdit> {
+        analysis
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(index, note)| NoteEdit {
+                shift: shift(index, note.pitch),
                 ..NoteEdit::NONE
-            };
-            analysis.notes.len()
-        ],
-        None => offsets
+            })
+            .collect()
+    };
+    let edits: Vec<NoteEdit> = match (mode, transpose) {
+        (_, Some(shift)) => retuned(&|_, _| shift),
+        (Some("snap"), _) => retuned(&|_, pitch| pitch.round() - pitch),
+        (Some("zigzag"), _) => retuned(&|index, _| if index % 2 == 0 { 2.0 } else { -2.0 }),
+        _ => offsets
             .iter()
             .map(|&time| NoteEdit { time, ..NoteEdit::NONE })
             .collect(),
@@ -261,10 +271,11 @@ fn main() {
             .map(|next| analysis.frame_time(next.start) - analysis.frame_time(note.end));
         let inside = &analysis.pitch[note.start..note.end];
         println!(
-            "note {index:3}: {:6.2} s, {:4.0} ms, {:5.1} Hz, move {:+4.0} ms, stretch {:.2}, unvoiced {:2}, gap after {:?} ms",
+            "note {index:3}: {:6.2} s, {:4.0} ms, {:5.1} Hz, shift {:+5.2}, move {:+4.0} ms, stretch {:.2}, unvoiced {:2}, gap after {:?} ms",
             analysis.frame_time(note.start),
             length / rate as f64 * 1000.0,
             hz(note.pitch),
+            edits[index].shift,
             edits[index].time * 1000.0,
             heard / length,
             inside.iter().filter(|p| p.is_nan()).count(),

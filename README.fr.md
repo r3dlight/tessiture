@@ -453,7 +453,10 @@ cargo test --lib
 
 `examples/diagnose.rs` analyse un fichier WAV, le cale sur une grille au tempo donné et affiche,
 note par note, la hauteur détectée, le décalage et l'étirement subi. Avec un troisième argument, il
-écrit aussi le résultat dans un fichier WAV. C'est le moyen le plus rapide de voir ce que fait le
+écrit aussi le résultat dans un fichier WAV. Un quatrième argument corrige la hauteur au lieu de
+caler la prise : un nombre de demi-tons la transpose en entier, `snap` pose chaque note sur le
+demi-ton le plus proche comme « Tout corriger », et `zigzag` monte et descend les notes de deux
+demi-tons à tour de rôle, pour entendre les jonctions entre notes liées. C'est le moyen le plus rapide de voir ce que fait le
 moteur sur un enregistrement qui sonne mal.
 
 ```sh
