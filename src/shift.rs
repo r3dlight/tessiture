@@ -86,6 +86,55 @@ const DRIFT_WINDOW_SECONDS: f32 = 0.25;
 /// audible jump.
 const MAX_RESHAPE: f32 = 3.0;
 
+/// Where two notes follow each other without a silence and are not moved by the same interval,
+/// the transposition glides from one interval to the other over this duration, centred on their
+/// boundary. Stepping from one to the other within a frame bends the slide the voice made between
+/// the two notes into a jump, which is the sound of an automatic tuner.
+pub const JOIN_GLIDE_SECONDS: f32 = 0.040;
+/// The glide never reaches further into a note than this share of its length: a short note keeps
+/// most of its length at its own pitch.
+pub const JOIN_GLIDE_SHARE: f32 = 0.25;
+/// Smallest step, in semitones, worth a glide: a hundredth of a cent is far below what is heard.
+const JOIN_GLIDE_LEAST: f32 = 1.0e-4;
+
+/// Smooths the change of pitch, frame by frame, across the joins of the notes of a group; see
+/// [`JOIN_GLIDE_SECONDS`]. `notes` gives the frames of each note in `change`. Two notes moved by
+/// the same interval are left exactly as they are, and so are notes far enough apart for the
+/// change to glide for at least as long between them already.
+fn glide_joins(change: &mut [f32], notes: &[Range<usize>], frames_per_second: f32) {
+    let original = change.to_vec();
+    for pair in notes.windows(2) {
+        let (before, after) = (&pair[0], &pair[1]);
+        if before.is_empty() || after.is_empty() || after.start < before.end || after.end > change.len() {
+            continue;
+        }
+        let shorter = before.len().min(after.len()) as f32;
+        let half = (JOIN_GLIDE_SECONDS * frames_per_second / 2.0).min(JOIN_GLIDE_SHARE * shorter);
+        // The last frame of one note and the first of the next, and how far apart they are.
+        let (last, first) = (before.end - 1, after.start);
+        if (first - last) as f32 >= 2.0 * half {
+            continue;
+        }
+        let (left, right) = (original[last], original[first]);
+        // No step to smooth: the notes are left exactly as they are, a take transposed whole
+        // included (its notes differ by the rounding of their curves at most).
+        if (left - right).abs() < JOIN_GLIDE_LEAST {
+            continue;
+        }
+        let centre = (last + first) as f32 / 2.0;
+        let from = (centre - half).ceil().max(before.start as f32) as usize;
+        let to = ((centre + half).floor() as usize).min(after.end - 1);
+        for frame in from..=to {
+            let along = ((frame as f32 - (centre - half)) / (2.0 * half)).clamp(0.0, 1.0);
+            let weight = 0.5 - 0.5 * (std::f32::consts::PI * along).cos();
+            // Each note keeps its own curve on its side, and holds its last value on the other.
+            let leaving = if frame <= last { original[frame] } else { left };
+            let entering = if frame >= first { original[frame] } else { right };
+            change[frame] = leaving + (entering - leaving) * weight;
+        }
+    }
+}
+
 /// What the user did to a note.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteEdit {
@@ -611,6 +660,7 @@ fn render_group_reusing(analysis: &Analysis, group: &Group, edits: &[NoteEdit], 
     let mut previous_change = 0.0f32;
     let mut previous_retuned = 0.0f32;
     let mut previous_tone = (edits[group.notes.start].timbre, edits[group.notes.start].breath);
+    let mut spans: Vec<Range<usize>> = Vec::with_capacity(notes.len());
     for (note, &edit) in notes.iter().zip(&edits[group.notes.clone()]) {
         let begin = note.start - first_frame;
         let note_source = source_curve(analysis, note);
@@ -640,10 +690,13 @@ fn render_group_reusing(analysis: &Analysis, group: &Group, edits: &[NoteEdit], 
             breath[begin + offset] = edit.breath;
         }
         cursor = begin + note_source.len();
+        spans.push(begin..cursor);
         previous_change = change[cursor - 1];
         previous_retuned = note_retuned;
         previous_tone = (edit.timbre, edit.breath);
     }
+    // From one tied note to the next, the change glides instead of stepping.
+    glide_joins(&mut change, &spans, analysis.sample_rate / analysis.hop.max(1) as f32);
     // After the last note, the change fades out during the return to the original.
     let landing_frames = (landing_len(analysis.sample_rate) / analysis.hop.max(1)).max(1);
     for frame in cursor..frames {
@@ -2245,6 +2298,85 @@ mod tests {
         let (a, b) = (&signal[..signal.len() - period], &signal[period..]);
         let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
         dot / (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|x| x * x).sum::<f32>()).sqrt()
+    }
+
+    /// Between two tied notes moved by different intervals, the change of pitch glides over 40 ms
+    /// around their boundary instead of stepping within a frame; elsewhere nothing changes.
+    #[test]
+    fn the_change_of_pitch_glides_between_tied_notes() {
+        let per_second = 200.0;
+        let step = |change: &[f32]| {
+            change
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        // Two notes of half a second that touch, one moved up and the other down.
+        let mut change = vec![2.0f32; 100];
+        change.extend(vec![-3.0f32; 100]);
+        let stepped = change.clone();
+        glide_joins(&mut change, &[0..100, 100..200], per_second);
+        assert!(step(&stepped) == 5.0 && step(&change) < 1.5, "{}", step(&change));
+        // Over 40 ms, half on each side, in one direction, and through the middle at the boundary.
+        let moved: Vec<usize> = (0..200).filter(|&frame| change[frame] != stepped[frame]).collect();
+        assert_eq!((moved[0], moved[moved.len() - 1]), (96, 103), "{moved:?}");
+        assert!(change.windows(2).all(|pair| pair[1] <= pair[0]));
+        assert!(((change[99] + change[100]) / 2.0 + 0.5).abs() < 1.0e-4);
+
+        // A short note gives a quarter of its length at most.
+        let mut change = vec![1.0f32; 100];
+        change.extend(vec![-1.0f32; 12]);
+        change.extend(vec![1.0f32; 100]);
+        let stepped = change.clone();
+        glide_joins(&mut change, &[0..100, 100..112, 112..212], per_second);
+        let moved: Vec<usize> = (0..212).filter(|&frame| change[frame] != stepped[frame]).collect();
+        assert_eq!((moved[0], moved[moved.len() - 1]), (97, 114), "{moved:?}");
+        assert_eq!(change[103..109], stepped[103..109]);
+
+        // The same interval on both sides, or notes far enough apart: nothing moves, to the bit.
+        let mut change = vec![-12.0f32; 300];
+        change[100..140]
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, c)| *c = i as f32 / 40.0);
+        let untouched = change.clone();
+        glide_joins(&mut change, &[0..100, 140..300], per_second);
+        assert_eq!(change, untouched);
+        let mut same = vec![0.37f32; 200];
+        glide_joins(&mut same, &[0..100, 100..200], per_second);
+        assert!(same.iter().all(|value| value.to_bits() == 0.37f32.to_bits()));
+        // A note that keeps some of its own curve glides from it.
+        let mut curved: Vec<f32> = (0..200)
+            .map(|frame| if frame < 100 { 0.01 * frame as f32 } else { -1.0 })
+            .collect();
+        glide_joins(&mut curved, &[0..100, 100..200], per_second);
+        assert!(step(&curved) < 0.6 && curved[90] == 0.9 && curved[110] == -1.0);
+    }
+
+    /// In what is heard, the pitch no longer jumps from one tied note to the next: around the
+    /// boundary of two notes moved apart by five semitones, it takes several frames to get there.
+    #[test]
+    fn tied_notes_moved_apart_are_joined_by_a_glide() {
+        let samples = legato(57.0, 59.0);
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 2);
+        let mut edits = vec![NoteEdit::NONE; 2];
+        edits[0].shift = 2.0;
+        edits[1].shift = -3.0;
+        let (_, after) = heard(&samples, &analysis, &edits);
+        assert_eq!(after.notes.len(), 2, "{:?}", after.notes);
+        assert!((after.notes[0].pitch - 59.0).abs() < 0.1 && (after.notes[1].pitch - 56.0).abs() < 0.1);
+        // Frames between the two pitches, well away from both: the way from one to the other.
+        let boundary = analysis.notes[0].end;
+        let between = after.pitch[boundary - 12..boundary + 12]
+            .iter()
+            .filter(|pitch| (56.4..58.6).contains(*pitch))
+            .count();
+        assert!(
+            between >= 3,
+            "{between} frames on the way: {:?}",
+            &after.pitch[boundary - 12..boundary + 12]
+        );
     }
 
     /// A mono take is transposed once, not once to measure its level and once more to be heard:

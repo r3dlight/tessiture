@@ -384,6 +384,11 @@ anglais.
   et à la phase de l'original, puis un fondu de 10 ms lui rend la main. En conséquence, une note non
   modifiée prise dans un groupe est resynthétisée elle aussi. Elle est identique à l'oreille, mais
   pas au bit près.
+- **Notes liées.** Deux notes chantées sans silence entre elles et déplacées d'intervalles
+  différents ne passent pas d'un intervalle à l'autre d'un coup : la transposition glisse sur 40 ms
+  autour de leur frontière (`JOIN_GLIDE_SECONDS` dans `src/shift.rs`), sans jamais entrer de plus
+  d'un quart dans la plus courte des deux. Le glissé que la voix a fait d'une note à l'autre garde
+  sa forme au lieu d'être plié en saut. Les notes déplacées du même intervalle ne sont pas touchées.
 - **Décalage dans le temps.** Les décalages des notes définissent une correspondance linéaire par
   morceaux entre le temps de la prise et le temps entendu (`TimeMap`). Une note décalée emporte 50
   ms avant et après elle, ou moins quand l'écart avec sa voisine est trop court pour absorber la

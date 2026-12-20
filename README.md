@@ -370,6 +370,11 @@ Code comments, test messages and commit messages are written in English.
   click. After the last note of a group, the corrected signal returns to the pitch and phase of the
   original within 60 ms, then a 10 ms fade hands back to it. As a consequence, an unmodified note
   inside a group is resynthesised too. It sounds identical but is not the same bit for bit.
+- **Tied notes.** Two notes sung without a silence between them and moved by different intervals
+  do not step from one interval to the other: the transposition glides over 40 ms centred on their
+  boundary (`JOIN_GLIDE_SECONDS` in `src/shift.rs`), and never reaches further than a quarter of the
+  way into the shorter note. The slide the voice made from one note to the next keeps its shape
+  instead of being bent into a jump. Notes moved by the same interval are not affected.
 - **Time shifting.** The offsets of the notes define a piecewise-linear map between the time of the
   take and the time heard (`TimeMap`). A moved note carries 50 ms before and after it, or less when
   the gap to its neighbour is too short to absorb the difference gently. The offset is absorbed
