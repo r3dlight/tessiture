@@ -987,7 +987,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
         }
 
         let has_take = analysis.is_some() || !shared.capture.lock().is_empty();
-        if button(ui, text.clear, 76.0, has_take && !capturing && !armed)
+        if button(ui, text.clear, 70.0, has_take && !capturing && !armed)
             .on_hover_text(text.clear_tip)
             .clicked()
         {
@@ -1014,7 +1014,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             state.redo();
         }
         let original = shared.listen_original.load(Ordering::Relaxed);
-        if toggle(ui, text.original, 76.0, edited, original)
+        if toggle(ui, text.original, 72.0, edited, original)
             .on_hover_text(text.original_tip)
             .clicked()
         {
@@ -1057,17 +1057,25 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             .is_some_and(|since| now - since >= COMPUTING_NOTICE_SECONDS);
 
         ui.add_space(8.0);
+        // What is said in fewer words when the window is too narrow for the whole of it.
+        let mut shorter: Vec<String> = Vec::new();
         let (status, color) = if capturing {
             let seconds = shared.capture.lock().seconds();
+            shorter = vec![format!("{seconds:.1} s")];
             (format!("{}  {seconds:.1} s", text.capturing), RECORD)
         } else if armed {
+            shorter = vec![text.armed_short.to_owned()];
             (text.armed.to_owned(), TEXT)
         } else if analyzing {
             (text.analyzing.to_owned(), TEXT)
         } else if state.computing {
+            shorter = vec![text.computing_short.to_owned()];
             (text.computing.to_owned(), TEXT)
         } else if let Some(analysis) = analysis {
             let notes = (text.notes_detected)(analysis.notes.len());
+            let short = (text.notes_short)(analysis.notes.len());
+            // The duration is also shown next to the Listen button.
+            shorter = vec![format!("{short}  ·  {duration:.1} s"), short];
             (format!("{notes}  ·  {duration:.1} s"), TEXT_DIM)
         } else {
             (text.no_take.to_owned(), TEXT_DIM)
@@ -1107,6 +1115,18 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
                 state.view.clamp(duration);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // The longest wording that fits, rather than one cut in the middle of a word.
+                let room = ui.available_width();
+                let fits = |words: &String| {
+                    let font = egui::FontId::proportional(13.0);
+                    let width = ui.fonts(|fonts| fonts.layout_no_wrap(words.clone(), font, color).size().x);
+                    width <= room
+                };
+                let mut wordings: Vec<String> = std::iter::once(status).chain(shorter).collect();
+                let status = match wordings.iter().position(fits) {
+                    Some(fitting) => wordings.swap_remove(fitting),
+                    None => wordings.pop().unwrap_or_default(),
+                };
                 ui.add(egui::Label::new(RichText::new(status).size(13.0).color(color)).truncate());
             });
         });

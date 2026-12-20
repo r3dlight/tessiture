@@ -131,9 +131,14 @@ pub struct Strings {
     /// A correction is being computed: what is heard meanwhile is the take before it.
     pub computing: &'static str,
     pub no_take: &'static str,
+    /// The states above in one word, for when the toolbar is short of room.
+    pub armed_short: &'static str,
+    pub computing_short: &'static str,
     pub no_take_detail: &'static str,
     /// Number of detected notes, with the right plural.
     pub notes_detected: fn(usize) -> String,
+    /// The same in a few letters, for when the toolbar is short of room.
+    pub notes_short: fn(usize) -> String,
 
     pub in_tune: &'static str,
     pub nearly: &'static str,
@@ -177,10 +182,10 @@ static FR: Strings = Strings {
     quantize_all_no_grid: "L'hôte n'a pas encore donné son tempo : lancez la lecture un instant.",
     strength_tip: "Force de la correction : à 100 % la note va jusqu'au bout, à 50 % elle fait la moitié du chemin.\nGlissez pour changer, ou double-cliquez pour saisir une valeur.",
     undo: "Annuler",
-    undo_width: 70.0,
+    undo_width: 64.0,
     undo_tip: "Annuler la dernière modification (Ctrl + Z)",
     redo: "Rétablir",
-    redo_width: 70.0,
+    redo_width: 66.0,
     redo_tip: "Refaire la modification qui vient d'être annulée (Ctrl + Maj + Z)",
     original: "Original",
     original_tip: "Écouter la prise d'origine, sans les corrections",
@@ -235,11 +240,14 @@ static FR: Strings = Strings {
     analyzing: "Analyse…",
     computing: "Calcul de la correction…",
     no_take: "Aucune prise",
+    armed_short: "Prêt",
+    computing_short: "Calcul…",
     no_take_detail: "Cliquez sur Capturer, puis lancez la lecture sur le passage à analyser.",
     notes_detected: |n| {
         let plural = if n > 1 { "s" } else { "" };
         format!("{n} note{plural} détectée{plural}")
     },
+    notes_short: |n| format!("{n} note{}", if n > 1 { "s" } else { "" }),
 
     in_tune: "juste",
     nearly: "approximatif",
@@ -341,11 +349,14 @@ static EN: Strings = Strings {
     analyzing: "Analysing…",
     computing: "Computing the correction…",
     no_take: "No take",
+    armed_short: "Ready",
+    computing_short: "Computing…",
     no_take_detail: "Click Capture, then play the passage you want to analyse.",
     notes_detected: |n| {
         let plural = if n == 1 { "" } else { "s" };
         format!("{n} note{plural} detected")
     },
+    notes_short: |n| format!("{n} note{}", if n == 1 { "" } else { "s" }),
 
     in_tune: "in tune",
     nearly: "slightly off",
@@ -398,5 +409,7 @@ mod tests {
         assert_eq!((FR.notes_detected)(13), "13 notes détectées");
         assert_eq!((EN.notes_detected)(1), "1 note detected");
         assert_eq!((EN.notes_detected)(0), "0 notes detected");
+        assert_eq!((FR.notes_short)(1), "1 note");
+        assert_eq!((EN.notes_short)(13), "13 notes");
     }
 }
