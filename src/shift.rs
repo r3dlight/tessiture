@@ -585,6 +585,14 @@ pub fn shift_note(analysis: &Analysis, index: usize, edit: NoteEdit) -> Segment 
 
 /// Applies their edits to the notes of a group, in one piece.
 pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map: &TimeMap) -> Segment {
+    render_group_reusing(analysis, group, edits, map, true)
+}
+
+/// Like [`render_group`]. The level of the result is measured on the signal the pitch was read
+/// on, which has to be transposed for that; with `reuse`, a channel that is that very signal (the
+/// only channel of a mono take) is not transposed a second time. The result is the same either
+/// way, sample for sample.
+fn render_group_reusing(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map: &TimeMap, reuse: bool) -> Segment {
     let (from, to) = (group.from, group.to);
     let notes = &analysis.notes[group.notes.clone()];
     let first_frame = notes[0].start;
@@ -698,6 +706,10 @@ pub fn render_group(analysis: &Analysis, group: &Group, edits: &[NoteEdit], map:
             .channels()
             .into_iter()
             .map(|channel| match &grains {
+                // The same slice as the one the grains were placed on, not just the same values.
+                Some(grains) if reuse && std::ptr::eq(channel, analysis.samples.as_slice()) => {
+                    grains.lay_source(channel)
+                }
                 Some(grains) => grains.lay(channel),
                 None => channel[from..to].to_vec(),
             })
@@ -750,7 +762,7 @@ pub fn shift_segment(
         landing,
         None,
     ) {
-        Some(grains) => grains.lay(samples),
+        Some(grains) => grains.lay_source(samples),
         None => samples[from..to].to_vec(),
     }
 }
@@ -775,6 +787,9 @@ struct Grains {
     scale: Vec<f32>,
     /// For each sample, the gain that gives a retuned passage the level it had in the take.
     gain: Vec<f32>,
+    /// The transposed passage of the signal the grains were placed on, before any gain: it was
+    /// computed to measure that gain, and is kept for [`Grains::lay_source`].
+    source: Vec<f32>,
     /// For each sample, the share of the result in what is heard; the rest is the take as it was.
     blend: Vec<f32>,
     /// Set where the pitch goes far down: the resonances of the passage, and for each sample the
@@ -902,7 +917,17 @@ impl Breath {
 impl Grains {
     /// Cuts the grains out of a channel of the take and lays them back.
     fn lay(&self, samples: &[f32]) -> Vec<f32> {
-        let shifted = self.shifted(samples);
+        self.blend(samples, &self.shifted(samples))
+    }
+
+    /// Like [`lay`](Self::lay), for the signal the grains were placed on: its transposed passage
+    /// is already there.
+    fn lay_source(&self, samples: &[f32]) -> Vec<f32> {
+        self.blend(samples, &self.source)
+    }
+
+    /// The transposed passage at its level, blended with the take where no grain lands.
+    fn blend(&self, samples: &[f32], shifted: &[f32]) -> Vec<f32> {
         (0..self.to - self.from)
             .map(|i| {
                 let dry = samples[self.from + i];
@@ -1163,6 +1188,7 @@ fn place_grains(
         grains,
         scale,
         gain: vec![1.0; length],
+        source: Vec::new(),
         blend,
         tract: tract.map(|tract| {
             let origin: Vec<f64> = (0..length).map(|i| source_of((from + i) as f64)).collect();
@@ -1231,6 +1257,7 @@ fn place_grains(
             (tract, timbre, breath)
         }),
     };
+    grains.source = grains.shifted(samples);
     grains.gain = level_gain(&grains, samples, source_of, &retuned);
     Some(grains)
 }
@@ -1261,8 +1288,7 @@ fn level_gain(grains: &Grains, samples: &[f32], source_of: &dyn Fn(f64) -> f64, 
             0.0
         }
     };
-    let shifted = grains.shifted(samples);
-    let (after, before) = (energy(&shifted), energy(samples));
+    let (after, before) = (energy(&grains.source), energy(samples));
     (0..length)
         .map(|i| {
             if retuned[i] <= 0.0 {
@@ -2219,6 +2245,40 @@ mod tests {
         let (a, b) = (&signal[..signal.len() - period], &signal[period..]);
         let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
         dot / (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|x| x * x).sum::<f32>()).sqrt()
+    }
+
+    /// A mono take is transposed once, not once to measure its level and once more to be heard:
+    /// the result is the same, bit for bit, on the plain path and on the one for large intervals
+    /// downwards, with or without a time shift.
+    #[test]
+    fn reusing_the_transposed_signal_changes_nothing() {
+        let mut samples = breathy(52.0, 0.6);
+        samples.extend(synth_melody(SR, &[(57.0, 0.4, 0.0), (60.0, 0.5, 0.3)], 0.3));
+        let analysis = analyze(&samples, SR, 0);
+        assert_eq!(analysis.notes.len(), 3, "{:?}", analysis.notes);
+        for (shift, time) in [(2.0f32, 0.0f32), (-12.0, 0.0), (-5.0, 0.04), (0.0, -0.05), (7.0, 0.03)] {
+            let mut edits = vec![NoteEdit::NONE; 3];
+            edits[0].shift = shift;
+            edits[1].time = time;
+            edits[2].shift = -shift / 2.0;
+            edits[2].vibrato = 0.5;
+            let found = plan(&analysis, &edits);
+            assert!(!found.groups.is_empty());
+            for group in &found.groups {
+                let reused = render_group_reusing(&analysis, group, &edits, &found.map, true);
+                let again = render_group_reusing(&analysis, group, &edits, &found.map, false);
+                assert_eq!(reused.channels.len(), 1);
+                let same = reused.channels[0]
+                    .iter()
+                    .zip(&again.channels[0])
+                    .all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(
+                    same && reused.len() == again.len(),
+                    "{shift} {time}: the result changed"
+                );
+                assert_ne!(reused.channels[0], samples[group.from..group.to]);
+            }
+        }
     }
 
     /// An octave down, the timbre setting darkens the voice and the breath setting makes it
