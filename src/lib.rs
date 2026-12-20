@@ -217,7 +217,7 @@ impl Plugin for Tessiture {
         }
         self.capture = current.clone();
         drop(current);
-        self.shared.drop_take_unless_at(buffer_config.sample_rate);
+        self.shared.set_host_rate(buffer_config.sample_rate);
         self.capturing = false;
         self.shared.capturing.store(false, Ordering::Release);
         true

@@ -9,7 +9,6 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use nih_plug::params::persist::PersistentField;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// What is written to the plugin state. An empty take has an empty `pcm` field.
@@ -117,8 +116,8 @@ impl<'a> PersistentField<'a, SavedTake> for TakeState {
         // Analysing a long take takes a few seconds: it must not block the host while it loads the
         // project.
         let shared = self.0.clone();
-        shared.analyzing.store(true, Ordering::Release);
-        std::thread::spawn(move || shared.restore(&saved));
+        let number = shared.begin_restore();
+        std::thread::spawn(move || shared.restore_if_latest(&saved, number));
     }
 
     fn map<F, R>(&self, f: F) -> R
@@ -134,6 +133,7 @@ mod tests {
     use super::*;
     use crate::analysis::synth_melody;
     use crate::capture::CaptureBuffer;
+    use std::sync::atomic::Ordering;
 
     /// A take as projects saved it before it was kept in full.
     fn encode_16_bit(samples: &[f32]) -> String {
@@ -327,6 +327,75 @@ mod tests {
         shared.restore(&damaged);
         assert!(shared.analysis.lock().is_none());
         assert!(!shared.analyzing.load(Ordering::Acquire));
+    }
+
+    /// A demo take saved at the given rate.
+    fn saved_at(rate: f32) -> SavedTake {
+        let samples = synth_melody(rate, &[(57.0, 0.4, 0.1), (60.0, 0.4, 0.1)], 0.0);
+        let shared = Shared::new();
+        let buffer = Arc::new(CaptureBuffer::new(rate, 2.0));
+        samples.iter().for_each(|&sample| assert!(buffer.push(sample)));
+        *shared.capture.lock() = buffer;
+        shared.analyze_capture();
+        shared.save()
+    }
+
+    fn wait_for_restore(shared: &Shared) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while shared.analyzing.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < deadline, "the restore did not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The host hands the state over and the take is restored on a thread of its own: whether the
+    /// host announces its sample rate before or after the take arrives, a take recorded at
+    /// another rate is dropped, and one recorded at that rate stays.
+    #[test]
+    fn a_take_restored_at_another_rate_than_the_host_is_dropped() {
+        let saved = saved_at(44_100.0);
+        // The host is already running when the state arrives.
+        let shared = Arc::new(Shared::new());
+        shared.set_host_rate(48_000.0);
+        TakeState(shared.clone()).set(saved.clone());
+        wait_for_restore(&shared);
+        assert!(shared.analysis.lock().is_none(), "a take at 44.1 kHz stays at 48 kHz");
+        assert!(shared.playback.lock().ranges.is_empty());
+
+        // The host starts while the take is on its way, or once it is there.
+        let shared = Arc::new(Shared::new());
+        TakeState(shared.clone()).set(saved.clone());
+        shared.set_host_rate(48_000.0);
+        wait_for_restore(&shared);
+        assert!(shared.analysis.lock().is_none());
+
+        // At the rate of the take, it stays.
+        let shared = Arc::new(Shared::new());
+        shared.set_host_rate(44_100.0);
+        TakeState(shared.clone()).set(saved.clone());
+        shared.set_host_rate(44_100.0);
+        wait_for_restore(&shared);
+        assert_eq!(
+            shared.analysis.lock().as_ref().map(|take| take.sample_rate),
+            Some(44_100.0)
+        );
+    }
+
+    /// Two states handed over one after the other: the last one stays, whichever thread ends first.
+    #[test]
+    fn the_last_state_handed_over_is_the_one_restored() {
+        let (first, second) = (saved_at(44_100.0), saved_at(48_000.0));
+        for _ in 0..8 {
+            let shared = Arc::new(Shared::new());
+            let field = TakeState(shared.clone());
+            field.set(first.clone());
+            field.set(second.clone());
+            wait_for_restore(&shared);
+            assert_eq!(
+                shared.analysis.lock().as_ref().map(|take| take.sample_rate),
+                Some(48_000.0)
+            );
+        }
     }
 
     #[test]

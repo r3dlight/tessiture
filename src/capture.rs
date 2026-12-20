@@ -414,6 +414,12 @@ pub struct Shared {
     pub listen_pos: AtomicI64,
     /// The audio thread only accesses it through `try_lock`.
     pub audition: Mutex<Audition>,
+    /// Sample rate the host runs at, as `f32` bits; zero until the host has said.
+    host_rate: AtomicU32,
+    /// Number of the last restore asked for, and the lock that makes restores run one at a time:
+    /// only the last state the host handed over is worth restoring.
+    restores: AtomicU64,
+    restoring: Mutex<()>,
 }
 
 impl Default for Shared {
@@ -442,6 +448,9 @@ impl Shared {
             audition_wanted: Mutex::new(None),
             listen_pos: AtomicI64::new(-1),
             audition: Mutex::new(Audition::default()),
+            host_rate: AtomicU32::new(0f32.to_bits()),
+            restores: AtomicU64::new(0),
+            restoring: Mutex::new(()),
         }
     }
 
@@ -510,12 +519,40 @@ impl Shared {
         }
     }
 
+    /// Announces a restore: the interface shows that a take is on its way. Returns the number to
+    /// hand to [`restore_if_latest`](Self::restore_if_latest).
+    pub fn begin_restore(&self) -> u64 {
+        self.analyzing.store(true, Ordering::Release);
+        self.restores.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Restores a saved take unless a later state was handed over meanwhile. Restores run one at a
+    /// time, in the order they get here; whichever order that is, the last one asked for is the
+    /// one that stays. Call it off the audio thread.
+    pub fn restore_if_latest(&self, saved: &SavedTake, number: u64) {
+        let _one_at_a_time = self.restoring.lock();
+        if self.restores.load(Ordering::SeqCst) != number {
+            return;
+        }
+        self.restore_take(saved);
+        if self.restores.load(Ordering::SeqCst) == number {
+            self.analyzing.store(false, Ordering::Release);
+        }
+    }
+
     /// Restores a saved take: analysis, corrections and playback. Call it off the audio thread.
     pub fn restore(&self, saved: &SavedTake) {
+        self.restore_take(saved);
+        self.analyzing.store(false, Ordering::Release);
+    }
+
+    fn restore_take(&self, saved: &SavedTake) {
         let channels = saved.audio().unwrap_or_default();
         let valid = channels.first().is_some_and(|channel| !channel.is_empty())
             && saved.sample_rate.is_finite()
-            && saved.sample_rate >= 8_000.0;
+            && saved.sample_rate >= 8_000.0
+            // A take recorded at another rate than the host's is not worth analysing.
+            && self.host_rate().is_none_or(|rate| rate == saved.sample_rate);
         let result = valid.then(|| {
             let analysis = crate::analysis::analyze_channels(channels, saved.sample_rate, saved.start_pos);
             // The saved segmentation (which the user may have retouched) replaces the one the
@@ -576,7 +613,24 @@ impl Shared {
             }
         }
         self.render();
-        self.analyzing.store(false, Ordering::Release);
+        // The host may have chosen its rate while the take was being analysed, after its own
+        // check found no take to drop: the take is checked again now that it is published.
+        if let Some(rate) = self.host_rate() {
+            self.drop_take_unless_at(rate);
+        }
+    }
+
+    /// The sample rate the host runs at, once it has said.
+    fn host_rate(&self) -> Option<f32> {
+        let rate = f32::from_bits(self.host_rate.load(Ordering::SeqCst));
+        (rate > 0.0).then_some(rate)
+    }
+
+    /// Remembers the sample rate the host runs at, and drops a take recorded at another one. A
+    /// take that is still being restored is checked against it when it arrives.
+    pub fn set_host_rate(&self, sample_rate: f32) {
+        self.host_rate.store(sample_rate.to_bits(), Ordering::SeqCst);
+        self.drop_take_unless_at(sample_rate);
     }
 
     /// Drops the analysed take if it is not at this sample rate: its positions would no longer
