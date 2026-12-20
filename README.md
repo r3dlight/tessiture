@@ -325,7 +325,8 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   no pitch is read. The sound keeps a deeper dip between the pulses of the voice than a voice sung
   at that pitch (about 21 dB against 13 dB), so a full octave down still sounds processed. The
   timbre and the breath of such a passage are set by ear; their default values were chosen on a
-  single voice. Such a passage takes about half its length to compute. Towards an octave above, a
+  single voice. Such a passage takes about a tenth of its length to compute on the machine it was
+  written on (8.5 s for a take of 99 s moved an octave down, analysis included). Towards an octave above, a
   few percent of the frames still come out with a trace of the original octave.
 - A plugin cannot move the host's playhead. The playback cursor is therefore only moved with the
   mouse while the host is stopped, for listening from the plugin, which plays the take alone,
@@ -334,7 +335,12 @@ corner switches it, and the choice is saved with the plugin state, so with the h
   away from the host's.
 - The level display in the overview shows the take as recorded, not the shifted notes.
 - One take at a time, 5 minutes at most.
-- Each instance reserves the memory for the take as soon as it is loaded (about 58 MB at 48 kHz).
+- Each instance reserves the memory for the take as soon as it is loaded: about 58 MB per channel
+  at 48 kHz, so about 115 MB on a stereo track.
+- All the instances of a project share one background thread for the analysis and the corrections:
+  a correction asked for in one instance waits for the one being computed in another.
+- The keyboard shortcuts need the plugin window to have the focus, and they have only been tried
+  outside a host: whether the host keeps Space or Ctrl + Z for itself depends on the host.
 - A take is one linear passage. When the transport jumps during the capture (a loop, a click in the
   timeline), the take ends there and is analysed as it is; capture again with the loop switched off
   to get more.
@@ -442,7 +448,12 @@ Code comments, test messages and commit messages are written in English.
   average applied twice) and its vibrato (the rest). Each part is scaled, and the transposition
   follows the resulting curve frame by frame.
 - **Playback.** The audio thread replaces the input with the corrected take only within the ranges
-  of the moved notes, and it never waits for a lock.
+  of the moved notes, and it never waits for a lock. A correction is computed on the background
+  thread, not by the interface: until it is ready, the take is heard as it was before the change,
+  and the toolbar says so when that lasts. Only the last correction asked for is computed.
+- **Interface.** The window is drawn again while something moves (the playhead, a capture, a
+  correction being computed, a gesture), when the take or its state changes, and twice a second
+  otherwise, not on every frame.
 
 The thresholds are constants at the top of `src/analysis.rs`.
 
@@ -537,6 +548,9 @@ Ideas for later:
 - Follow tempo and time-signature changes in the grid.
 - Show the shifted notes in the level display of the overview.
 - Export the corrected take as a WAV file from the plugin.
+- Select several notes, and move the boundaries of a note.
+- Read the pitch with a probabilistic tracker (pYIN) to hold on to breathy and low notes.
+- Notice that the audio under a take changed since it was captured.
 
 ## Licence
 

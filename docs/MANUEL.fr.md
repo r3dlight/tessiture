@@ -351,6 +351,9 @@ parvenir non plus.
   fusionnez d'abord et transposez ensuite.
 - **Décalez par petites touches.** Quelques dizaines de millisecondes suffisent le plus souvent à
   remettre une note en place.
+- **Les notes liées restent liées.** Quand deux notes chantées dans le même souffle sont déplacées
+  de quantités différentes, la correction glisse de l'une à l'autre en 40 ms environ autour de leur
+  frontière au lieu de sauter : le passage que la voix a fait d'une note à l'autre est conservé.
 - **Comparez souvent** avec le bouton **Original**.
 
 ## Questions fréquentes

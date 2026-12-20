@@ -338,6 +338,9 @@ depending on the host a key pressed in the plugin window may not reach the host 
   first and transpose afterwards.
 - **Shift in small amounts.** A few tens of milliseconds are usually enough to put a note back in
   place.
+- **Tied notes stay tied.** When two notes sung in one breath are moved by different amounts, the
+  correction slides from one to the other in about 40 ms around their boundary instead of jumping,
+  so the way the voice went from one note to the next is kept.
 - **Compare often** with the **Original** button.
 
 ## Frequently asked questions

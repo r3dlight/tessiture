@@ -340,7 +340,8 @@ l'hôte.
   voix qu'une voix chantée à cette hauteur (environ 21 dB contre 13 dB) : une octave entière vers le
   grave s'entend donc encore comme un traitement. Le timbre et le souffle d'un tel passage se
   règlent à l'oreille ; leurs valeurs par défaut ont été choisies sur une seule voix. Un tel passage
-  demande environ la moitié de sa durée en calcul. Vers une octave au-dessus, quelques pour cent
+  demande environ un dixième de sa durée en calcul sur la machine où il a été écrit (8,5 s pour une
+  prise de 99 s descendue d'une octave, analyse comprise). Vers une octave au-dessus, quelques pour cent
   des trames gardent une trace de l'octave d'origine.
 - Un plugin ne peut pas déplacer la tête de lecture de l'hôte. Le curseur de lecture ne se déplace
   donc à la souris que lorsque l'hôte est à l'arrêt, pour l'écoute depuis le plugin, qui ne joue
@@ -349,7 +350,12 @@ l'hôte.
   lignes s'écartent de celles de l'hôte.
 - Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
 - Une seule prise à la fois, de 5 minutes au maximum.
-- Chaque instance réserve la mémoire de la prise dès son chargement (environ 58 Mo à 48 kHz).
+- Chaque instance réserve la mémoire de la prise dès son chargement : environ 58 Mo par canal à
+  48 kHz, soit environ 115 Mo sur une piste stéréo.
+- Toutes les instances d'un projet partagent un seul thread d'arrière-plan pour l'analyse et les
+  corrections : une correction demandée dans une instance attend celle qui se calcule dans une autre.
+- Les raccourcis clavier demandent que la fenêtre du plugin ait le focus, et ils n'ont été essayés
+  que hors d'un hôte : que l'hôte garde Espace ou Ctrl + Z pour lui dépend de l'hôte.
 - Une prise est un passage d'un seul tenant. Quand le transport saute pendant la capture (une
   boucle, un clic dans la timeline), la prise s'arrête là et est analysée telle quelle ; refaites la
   capture sans la boucle pour en avoir davantage.
@@ -461,7 +467,13 @@ anglais.
   moyenne glissante de 250 ms) et vibrato (le reste). Chaque part est dosée, et la transposition
   suit la courbe obtenue trame par trame.
 - **Lecture.** Le thread audio remplace l'entrée par la prise corrigée uniquement dans les plages
-  des notes déplacées, et il n'attend jamais un verrou.
+  des notes déplacées, et il n'attend jamais un verrou. Une correction est calculée par le thread
+  d'arrière-plan, pas par l'interface : tant qu'elle n'est pas prête, la prise s'entend comme avant
+  la modification, et la barre d'outils le signale quand cela dure. Seule la dernière correction
+  demandée est calculée.
+- **Interface.** La fenêtre est redessinée tant que quelque chose bouge (le curseur de lecture, une
+  capture, une correction en cours de calcul, un geste), quand la prise ou son état change, et deux
+  fois par seconde sinon, pas à chaque image.
 
 Les seuils sont des constantes en tête de `src/analysis.rs`.
 
@@ -558,6 +570,9 @@ Idées pour la suite :
 - Suivre les changements de tempo et de mesure dans la grille.
 - Montrer les notes décalées dans le niveau de la vue d'ensemble.
 - Exporter la prise corrigée en fichier WAV depuis le plugin.
+- Sélectionner plusieurs notes, et déplacer les frontières d'une note.
+- Lire la hauteur avec un suiveur probabiliste (pYIN) pour mieux tenir les notes soufflées et graves.
+- Remarquer que l'audio sous une prise a changé depuis sa capture.
 
 ## Licence
 
