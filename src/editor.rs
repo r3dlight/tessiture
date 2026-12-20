@@ -1189,6 +1189,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         let take = analysis.as_ref().unwrap();
         state.view = View::fit(take, &state.shifts(take));
         state.selected = None;
+        state.drag = None;
         state.stop_listening();
         state.cursor = 0.0;
         // TESSITURE_DEMO=listen plays the take from the plugin at once, a little way in.
@@ -1206,6 +1207,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     let capturing = state.shared.capturing.load(Ordering::Acquire);
     if capturing {
         state.captured = true;
+        state.drag = None;
         let capture = state.shared.capture.lock().clone();
         state.live.update(&capture);
         draw_live(&painter, rect, area, &state.live, capture.sample_rate, state.text);
@@ -1304,7 +1306,8 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         .drag
         .as_ref()
         .map(|drag| drag.note)
-        .or_else(|| cursor.and_then(|(t, pitch)| note_at(&analysis, &shifts, map.inverse_seconds(rate, t), pitch)));
+        .or_else(|| cursor.and_then(|(t, pitch)| note_at(&analysis, &shifts, map.inverse_seconds(rate, t), pitch)))
+        .filter(|&index| index < analysis.notes.len().min(shifts.len()));
     if hovered.is_some() {
         let icon = match state.drag.as_ref().map(|drag| drag.axis) {
             Some(Some(DragAxis::Time)) => egui::CursorIcon::ResizeHorizontal,
@@ -1326,7 +1329,10 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         grid,
         state.drag.as_ref().filter(|drag| drag.axis == Some(DragAxis::Time)),
     ) {
-        let start = analysis.frame_time(analysis.notes[drag.note].start);
+        let start = analysis
+            .notes
+            .get(drag.note)
+            .map_or(0.0, |note| analysis.frame_time(note.start));
         let heard = map.forward_seconds(rate, start);
         let per_second = area.width() / view.t_span;
         let line = grid.nearest(heard as f64, grid.step(per_second as f64, GRID_SPACING)) as f32;
@@ -1501,6 +1507,15 @@ fn edit_notes(
         }
     }
 
+    // The notes may have changed under a gesture in progress (a state restored by the host, an
+    // undo from the keyboard): a note that is no longer there is let go.
+    if state
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.note >= analysis.notes.len().min(shifts.len()))
+    {
+        state.drag = None;
+    }
     if let Some(drag) = &mut state.drag {
         let note = &analysis.notes[drag.note];
         if let Some(pointer) = latest {
@@ -2463,6 +2478,23 @@ mod tests {
             pos2(self.state.view.x(area, seconds), top + RULER / 2.0)
         }
 
+        /// The middle of note `index`, where it is drawn.
+        fn note(&self, index: usize) -> Pos2 {
+            let analysis = self.analysis();
+            let note = &analysis.notes[index];
+            let top = TOOLBAR + EDIT_BAR + SHAPE_BAR;
+            let area = Rect::from_min_max(pos2(GUTTER, top + RULER), pos2(940.0, 600.0 - HINTS - OVERVIEW));
+            let edit = self.state.shared.edits.lock().note(index);
+            let map = TimeMap::new(&analysis, &self.state.note_edits(&analysis));
+            let middle = analysis.frame_time((note.start + note.end) / 2);
+            pos2(
+                self.state
+                    .view
+                    .x(area, map.forward_seconds(analysis.sample_rate, middle)),
+                self.state.view.y(area, note.pitch + edit.shift),
+            )
+        }
+
         /// Where the control drawn under `label` is.
         fn located(&self, label: &str) -> Rect {
             self.context
@@ -2678,6 +2710,28 @@ mod tests {
         rig.frame(Vec::new());
         assert_eq!(rig.state.shared.edits.lock().timbre, vec![1.0; notes]);
         assert_eq!(rig.renders, 0);
+    }
+
+    /// Dragging a note up transposes it, in one undo step. If the notes change under the gesture
+    /// (a state restored by the host, for one), the note that is no longer there is let go
+    /// instead of being looked up.
+    #[test]
+    fn a_dragged_note_that_disappears_is_let_go() {
+        let mut rig = Rig::new(|_| {});
+        let last = rig.analysis().notes.len() - 1;
+        let from = rig.note(last);
+        rig.drag(from, from - vec2(0.0, 60.0));
+        assert_eq!(rig.state.drag.as_ref().map(|drag| drag.note), Some(last));
+        assert!(rig.state.shared.edits.lock().shifts[last] > 0.5);
+
+        // The take loses its last notes while the button is still down.
+        let analysis = rig.analysis();
+        let fewer = analysis.with_notes(analysis.notes[..3].to_vec());
+        *rig.state.shared.analysis.lock() = Some(Arc::new(fewer));
+        rig.frame(vec![egui::Event::PointerMoved(from - vec2(0.0, 80.0))]);
+        assert!(rig.state.drag.is_none());
+        rig.button(from - vec2(0.0, 80.0), false);
+        rig.frame(Vec::new());
     }
 
     /// A correction that takes a while to compute is announced in the top bar, and only then.
