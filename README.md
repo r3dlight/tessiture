@@ -54,7 +54,8 @@ What has been verified so far:
   off, around 25 cents), red (out of tune, 40 cents and more).
 - Tooltip on each note with its name, its deviation in cents and its duration.
 - Notes can be moved with the mouse, by semitones or freely, up to an octave. One click corrects
-  every note, and every change can be undone.
+  every note. Every change to the notes can be undone and redone, clearing the take included (the
+  last hundred changes are kept); a new capture starts the history afresh.
 - Transposition of the whole take, by an octave or a semitone up or down, keeping the corrections
   of each note.
 - Snapping to a scale: chromatic, major, minor, harmonic minor, pentatonics, in any key.
@@ -173,7 +174,9 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 3. Start playback on the passage. The waveform scrolls by during the capture.
 4. Stop playback or click **Stop**. The analysis starts and the notes appear.
 
-**Clear** discards the take. A new capture replaces the previous one.
+**Clear** discards the take; **Undo** brings it back with its corrections, as long as no other take
+was captured since. A new capture replaces the previous one for good, unless it lasts less than a
+tenth of a second: a capture started by mistake leaves the take alone.
 
 ### Correcting
 
@@ -188,7 +191,8 @@ turns it into standalone HTML pages in `docs/html/` (it needs pandoc, and the lo
 | Right-click a note | Open its menu (split, merge, snap, restore the original) |
 | **Correct all** | Snap every note to the nearest note of the scale, as far as the percentage next to it says |
 | **Quantize** | Put the start of every note on the nearest line of the tempo grid, as far as the percentage next to it says |
-| **Undo** | Revert the last change |
+| **Undo** | Revert the last change, **Clear** included |
+| **Redo** | Do again the change that was just undone |
 | **Original** | Listen to the take without the corrections, to compare |
 | **Transpose** | Move the whole take up or down by an octave or a semitone |
 | **Listen** / **Stop** | Play the take from the playback cursor while the host is stopped, or interrupt it |

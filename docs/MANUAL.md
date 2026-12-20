@@ -47,7 +47,7 @@ This manual covers how to use the plugin. To install it, or to build it, see the
 
 From top to bottom:
 
-- **Top bar.** **Capture**, **Clear**, **Undo**, **Original**, **Transpose**, the state of the take (number of
+- **Top bar.** **Capture**, **Clear**, **Undo**, **Redo**, **Original**, **Transpose**, the state of the take (number of
   notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
 - **Edit bar.** The scale (two lists, root and type), **Correct all** for pitch, **Quantize** for
@@ -75,8 +75,10 @@ during playback.
 Good to know:
 
 - A take lasts five minutes at most.
-- A new capture replaces the previous one, along with its corrections.
-- **Clear** discards the take and everything done to it.
+- A new capture replaces the previous one, along with its corrections, and cannot be undone. A
+  capture shorter than a tenth of a second, started by mistake, is ignored: the take stays.
+- **Clear** discards the take and everything done to it. **Undo** brings it all back, as long as
+  no other take was captured since.
 - The take is tied to its position in the song. If you move or edit the clip afterwards, capture
   again.
 - Put Tessiture before the track's effects (reverb, delay), because it needs the driest possible
@@ -248,8 +250,9 @@ Splitting or merging does not change the sound until you move something.
   nothing.
 - **Original.** While this button is lit, you hear the take without the corrections. It is there for
   comparing, so remember to switch it off.
-- **Undo** reverts the last change, including a split, a merge or a "Correct all". You can undo
-  several times in a row.
+- **Undo** reverts the last change, including a split, a merge, a "Correct all" or a **Clear**.
+  You can undo several times in a row: the last hundred changes are kept.
+- **Redo** does again what was just undone, until you change something else.
 
 ## Getting a corrected track
 

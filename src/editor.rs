@@ -336,6 +336,20 @@ impl State {
         self.resume();
     }
 
+    /// Goes back to the state before the last change, a cleared take included.
+    fn undo(&mut self) {
+        if self.shared.undo() {
+            self.render();
+        }
+    }
+
+    /// Does again the change that was last undone.
+    fn redo(&mut self) {
+        if self.shared.redo() {
+            self.render();
+        }
+    }
+
     /// If the take is being played from the plugin, makes it go on with what is heard now.
     fn resume(&self) {
         if self.listening {
@@ -735,16 +749,21 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
 
         // Undo and comparison with the original.
         ui.add_space(6.0);
-        let (edited, can_undo) = {
+        let (edited, can_undo, can_redo) = {
             let edits = shared.edits.lock();
-            (edits.any(), edits.can_undo())
+            (edits.any(), edits.can_undo(), edits.can_redo())
         };
-        if button(ui, text.undo, 76.0, can_undo && !capturing)
+        if button(ui, text.undo, text.undo_width, can_undo && !capturing)
             .on_hover_text(text.undo_tip)
             .clicked()
         {
-            shared.undo();
-            state.render();
+            state.undo();
+        }
+        if button(ui, text.redo, text.redo_width, can_redo && !capturing)
+            .on_hover_text(text.redo_tip)
+            .clicked()
+        {
+            state.redo();
         }
         let original = shared.listen_original.load(Ordering::Relaxed);
         if toggle(ui, text.original, 76.0, edited, original)

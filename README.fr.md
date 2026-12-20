@@ -55,7 +55,8 @@ Ce qui a été vérifié à ce stade :
   (approximatif, autour de 25 cents), rouge (faux, 40 cents et plus).
 - Infobulle sur chaque note avec son nom, son écart en cents et sa durée.
 - Déplacement des notes à la souris, par demi-tons ou librement, jusqu'à une octave. Un clic corrige
-  toutes les notes, et chaque modification peut être annulée.
+  toutes les notes. Chaque modification des notes peut être annulée et rétablie, l'effacement de la
+  prise compris (les cent dernières sont gardées) ; une nouvelle capture repart d'un historique vide.
 - Transposition de toute la prise, d'une octave ou d'un demi-ton vers le haut ou vers le bas, en
   gardant les corrections de chaque note.
 - Calage sur une gamme : chromatique, majeure, mineure, mineure harmonique, pentatoniques, dans
@@ -179,7 +180,9 @@ l'apparence se règle dans `docs/manual.css`).
 3. Lancez la lecture sur le passage voulu. La forme d'onde défile pendant la capture.
 4. Arrêtez la lecture ou cliquez sur **Arrêter**. L'analyse démarre et les notes apparaissent.
 
-**Effacer** oublie la prise. Une nouvelle capture remplace la précédente.
+**Effacer** oublie la prise ; **Annuler** la ramène avec ses corrections, tant qu'aucune autre prise
+n'a été capturée depuis. Une nouvelle capture remplace la précédente pour de bon, sauf si elle dure
+moins d'un dixième de seconde : une capture lancée par erreur laisse la prise en place.
 
 ### Corriger
 
@@ -194,7 +197,8 @@ l'apparence se règle dans `docs/manual.css`).
 | Clic droit sur une note | Ouvrir son menu (couper, fusionner, caler, remettre comme à l'origine) |
 | **Tout corriger** | Caler toutes les notes sur la note de la gamme la plus proche, dans la mesure fixée par le pourcentage voisin |
 | **Tout caler** | Poser le début de chaque note sur la ligne la plus proche de la grille de tempo, dans la mesure fixée par le pourcentage voisin |
-| **Annuler** | Revenir sur la dernière modification |
+| **Annuler** | Revenir sur la dernière modification, **Effacer** compris |
+| **Rétablir** | Refaire la modification qui vient d'être annulée |
 | **Original** | Écouter la prise sans les corrections, pour comparer |
 | **Transposer** | Monter ou descendre toute la prise d'une octave ou d'un demi-ton |
 | **Écouter** / **Arrêter** | Jouer la prise depuis le curseur de lecture, hôte à l'arrêt, ou l'interrompre |

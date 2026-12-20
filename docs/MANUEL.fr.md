@@ -48,7 +48,7 @@ Ce manuel décrit l'utilisation du plugin. Pour l'installer ou le compiler, voye
 
 De haut en bas :
 
-- **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Original**, **Transposer**, l'état de la prise
+- **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Rétablir**, **Original**, **Transposer**, l'état de la prise
   (nombre de notes, durée), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
   langue (**FR** / **EN**).
 - **Barre d'édition.** La gamme (deux listes, tonique et type), **Tout corriger** pour la hauteur,
@@ -76,8 +76,10 @@ pendant la lecture.
 À savoir :
 
 - Une prise dure au plus cinq minutes.
-- Une nouvelle capture remplace la précédente, avec ses corrections.
-- **Effacer** oublie la prise et tout ce qui a été fait dessus.
+- Une nouvelle capture remplace la précédente, avec ses corrections, et ne s'annule pas. Une
+  capture de moins d'un dixième de seconde, lancée par erreur, est ignorée : la prise reste.
+- **Effacer** oublie la prise et tout ce qui a été fait dessus. **Annuler** ramène le tout, tant
+  qu'aucune autre prise n'a été capturée depuis.
 - La prise est liée à sa position dans le morceau. Si vous déplacez ou modifiez le clip ensuite,
   refaites la capture.
 - Placez Tessiture avant les effets de la piste (réverbération, délai), car il a besoin du son le
@@ -259,8 +261,10 @@ Couper ou fusionner ne change pas le son tant que vous ne déplacez rien.
   l'hôte : pendant que l'hôte joue, c'est donc lui qui mène et la règle ne déplace rien.
 - **Original.** Tant que ce bouton est allumé, vous entendez la prise sans les corrections. Il sert
   à comparer, pensez donc à l'éteindre.
-- **Annuler** revient sur la dernière modification, y compris une découpe, une fusion ou un « Tout
-  corriger ». Vous pouvez annuler plusieurs fois de suite.
+- **Annuler** revient sur la dernière modification, y compris une découpe, une fusion, un « Tout
+  corriger » ou un **Effacer**. Vous pouvez annuler plusieurs fois de suite : les cent dernières
+  modifications sont gardées.
+- **Rétablir** refait ce qui vient d'être annulé, jusqu'à ce que vous changiez autre chose.
 
 ## Obtenir une piste corrigée
 

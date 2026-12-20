@@ -9,6 +9,9 @@ use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+/// A capture shorter than this is not a take.
+pub const MIN_TAKE_SECONDS: f32 = 0.1;
+
 /// Maximum length of a take.
 pub const MAX_CAPTURE_SECONDS: f32 = 300.0;
 
@@ -135,13 +138,23 @@ pub struct Edits {
     /// Timbre and breath settings of each note (1 = as tuned by ear); see [`NoteEdit`].
     pub timbre: Vec<f32>,
     pub breath: Vec<f32>,
-    /// Previous states, for undo.
+    /// Previous states, for undo, and the states undone since the last change, for redo.
     undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The states that could be redone before the change in progress: they come back if it turns
+    /// out to change nothing.
+    set_aside: Vec<Snapshot>,
 }
 
-/// State restored by undo: the segmentation into notes and their edits.
-#[derive(Clone, PartialEq)]
+/// Most states kept for undo; the oldest ones are forgotten past it.
+pub const MAX_UNDO: usize = 100;
+
+/// State restored by undo: the take, its segmentation into notes and their edits.
+#[derive(Clone)]
 struct Snapshot {
+    /// The take the notes belong to; `None` when there was none. Kept alive by the history, so
+    /// that clearing a take can be undone.
+    take: Option<Arc<Analysis>>,
     notes: Vec<Note>,
     shifts: Vec<f32>,
     drift: Vec<f32>,
@@ -149,6 +162,24 @@ struct Snapshot {
     time: Vec<f32>,
     timbre: Vec<f32>,
     breath: Vec<f32>,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        let same_take = match (&self.take, &other.take) {
+            (Some(a), Some(b)) => a.same_take(b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_take
+            && self.notes == other.notes
+            && self.shifts == other.shifts
+            && self.drift == other.drift
+            && self.vibrato == other.vibrato
+            && self.time == other.time
+            && self.timbre == other.timbre
+            && self.breath == other.breath
+    }
 }
 
 /// Shortest note a split may leave, in seconds.
@@ -166,12 +197,15 @@ impl Edits {
             timbre: vec![1.0; notes],
             breath: vec![1.0; notes],
             undo: Vec::new(),
+            redo: Vec::new(),
+            set_aside: Vec::new(),
         }
     }
 
-    fn snapshot(&self, notes: &[Note]) -> Snapshot {
+    fn snapshot(&self, take: Option<&Arc<Analysis>>) -> Snapshot {
         Snapshot {
-            notes: notes.to_vec(),
+            take: take.cloned(),
+            notes: take.map_or_else(Vec::new, |take| take.notes.clone()),
             shifts: self.shifts.clone(),
             drift: self.drift.clone(),
             vibrato: self.vibrato.clone(),
@@ -183,6 +217,10 @@ impl Edits {
 
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     /// The edit of note `index`.
@@ -477,15 +515,19 @@ impl Shared {
     pub fn analyze_capture(&self) {
         let capture = self.capture.lock().clone();
         let channels = capture.snapshot();
-        let result = (channels[0].len() as f32 > 0.1 * capture.sample_rate).then(|| {
-            Arc::new(crate::analysis::analyze_channels(
-                channels,
-                capture.sample_rate,
-                capture.start_pos(),
-            ))
-        });
-        self.reset_edits(result.as_ref().map_or(0, |analysis| analysis.notes.len()));
-        *self.analysis.lock() = result;
+        // Too short to hold a note: a capture started and stopped by mistake. The take that was
+        // there, if any, stays as it is.
+        if channels[0].len() as f32 <= MIN_TAKE_SECONDS * capture.sample_rate {
+            self.analyzing.store(false, Ordering::Release);
+            return;
+        }
+        let result = Arc::new(crate::analysis::analyze_channels(
+            channels,
+            capture.sample_rate,
+            capture.start_pos(),
+        ));
+        self.reset_edits(result.notes.len());
+        *self.analysis.lock() = Some(result);
         self.analyzing.store(false, Ordering::Release);
     }
 
@@ -503,7 +545,7 @@ impl Shared {
             timbre,
             breath,
             ..
-        } = self.edits.lock().snapshot(&[]);
+        } = self.edits.lock().snapshot(None);
         SavedTake {
             version: persist::VERSION,
             hop: analysis.hop,
@@ -672,47 +714,78 @@ impl Shared {
         self.stop_audition();
     }
 
-    /// Notes of the current take.
-    fn notes(&self) -> Vec<Note> {
-        self.analysis
-            .lock()
-            .as_ref()
-            .map_or_else(Vec::new, |analysis| analysis.notes.clone())
+    /// The take, its notes and their edits as they are now.
+    fn current(&self) -> Snapshot {
+        let take = self.analysis.lock().clone();
+        self.edits.lock().snapshot(take.as_ref())
     }
 
-    /// Remembers the state of the notes before a change, so that it can be undone.
+    /// Remembers the state of the notes before a change, so that it can be undone. What could be
+    /// redone is set aside: it is lost if the change is real, and comes back with
+    /// [`discard_unchanged_undo`](Self::discard_unchanged_undo) if it is not.
     pub fn push_undo(&self) {
-        let notes = self.notes();
+        let snapshot = self.current();
         let mut edits = self.edits.lock();
-        let snapshot = edits.snapshot(&notes);
         if edits.undo.last() != Some(&snapshot) {
             edits.undo.push(snapshot);
+            if edits.undo.len() > MAX_UNDO {
+                edits.undo.remove(0);
+            }
+            edits.set_aside = std::mem::take(&mut edits.redo);
+        } else {
+            edits.set_aside.clear();
         }
     }
 
     /// Forgets the last remembered state if nothing changed since.
     pub fn discard_unchanged_undo(&self) {
-        let notes = self.notes();
+        let snapshot = self.current();
         let mut edits = self.edits.lock();
-        if edits.undo.last() == Some(&edits.snapshot(&notes)) {
+        let set_aside = std::mem::take(&mut edits.set_aside);
+        if edits.undo.last() == Some(&snapshot) {
             edits.undo.pop();
+            if !set_aside.is_empty() {
+                edits.redo = set_aside;
+            }
         }
     }
 
-    pub fn undo(&self) {
-        let Some(analysis) = self.analysis.lock().clone() else {
-            return;
+    /// Goes back to the state before the last change. Returns `false` if there is none.
+    pub fn undo(&self) -> bool {
+        let current = self.current();
+        let previous = {
+            let mut edits = self.edits.lock();
+            let Some(previous) = edits.undo.pop() else {
+                return false;
+            };
+            edits.redo.push(current);
+            edits.set_aside.clear();
+            previous
         };
-        let Some(previous) = self.edits.lock().undo.pop() else {
-            return;
-        };
-        self.set_notes(&analysis, previous);
+        self.apply(previous)
     }
 
-    /// Replaces the segmentation into notes and the edits that go with it, without touching the
-    /// undo history.
-    fn set_notes(&self, analysis: &Analysis, state: Snapshot) {
+    /// Does again the change that was last undone. Returns `false` if there is none.
+    pub fn redo(&self) -> bool {
+        let current = self.current();
+        let next = {
+            let mut edits = self.edits.lock();
+            let Some(next) = edits.redo.pop() else {
+                return false;
+            };
+            edits.undo.push(current);
+            edits.set_aside.clear();
+            next
+        };
+        self.apply(next)
+    }
+
+    /// Puts back a take, its segmentation into notes and the edits that go with them, without
+    /// touching the undo history. Returns `false`, and changes nothing, for a take recorded at
+    /// another sample rate than the host runs at now.
+    fn apply(&self, state: Snapshot) -> bool {
         let Snapshot {
+            take,
             notes,
             shifts,
             drift,
@@ -721,10 +794,35 @@ impl Shared {
             timbre,
             breath,
         } = state;
-        if notes != analysis.notes {
-            *self.analysis.lock() = Some(Arc::new(analysis.with_notes(notes)));
+        if let (Some(take), Some(rate)) = (&take, self.host_rate()) {
+            if take.sample_rate != rate {
+                return false;
+            }
+        }
+        let current = self.analysis.lock().clone();
+        let same_take = match (&take, &current) {
+            (Some(take), Some(current)) => current.same_take(take),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_notes = same_take && current.as_ref().is_none_or(|current| current.notes == notes);
+        if !same_notes {
+            *self.analysis.lock() = take.map(|take| {
+                if take.notes == notes {
+                    take
+                } else {
+                    Arc::new(take.with_notes(notes))
+                }
+            });
             // The note indices changed: the groups already rendered no longer apply.
             self.shifted.lock().clear();
+        }
+        if !same_take {
+            // What was rendered belongs to another take. Freed here, outside the lock the audio
+            // thread tries to take.
+            let previous = std::mem::take(&mut *self.playback.lock());
+            drop(previous);
+            self.stop_audition();
         }
         let mut edits = self.edits.lock();
         edits.shifts = shifts;
@@ -733,6 +831,7 @@ impl Shared {
         edits.time = time;
         edits.timbre = timbre;
         edits.breath = breath;
+        true
     }
 
     /// True if the note can be split at this frame: a long enough, voiced piece is needed on each
@@ -775,6 +874,7 @@ impl Shared {
         let state = {
             let edits = self.edits.lock();
             Snapshot {
+                take: Some(analysis.clone()),
                 notes,
                 shifts: duplicate(&edits.shifts),
                 drift: duplicate(&edits.drift),
@@ -784,7 +884,7 @@ impl Shared {
                 breath: duplicate(&edits.breath),
             }
         };
-        self.set_notes(&analysis, state);
+        self.apply(state);
         true
     }
 
@@ -832,6 +932,7 @@ impl Shared {
             // The resulting note starts where the first one started.
             let starts = edits.note(note).time;
             Snapshot {
+                take: Some(analysis.clone()),
                 notes,
                 shifts: replace(&edits.shifts, shift),
                 drift: replace(&edits.drift, kept.drift),
@@ -841,7 +942,7 @@ impl Shared {
                 breath: replace(&edits.breath, kept.breath),
             }
         };
-        self.set_notes(&analysis, state);
+        self.apply(state);
         true
     }
 
@@ -1101,13 +1202,27 @@ impl Shared {
         self.analyze_capture();
     }
 
-    /// Discards the take and its analysis.
+    /// Discards the take and its analysis. The take stays in the undo history: undoing brings it
+    /// back with its corrections.
     pub fn clear(&self) {
-        if !self.capturing.load(Ordering::Acquire) {
-            self.capture.lock().restart(0);
-            *self.analysis.lock() = None;
-            self.reset_edits(0);
+        if self.capturing.load(Ordering::Acquire) {
+            return;
         }
+        let state = self.current();
+        if state.take.is_some() {
+            self.push_undo();
+        }
+        self.capture.lock().restart(0);
+        self.apply(Snapshot {
+            take: None,
+            notes: Vec::new(),
+            shifts: Vec::new(),
+            drift: Vec::new(),
+            vibrato: Vec::new(),
+            time: Vec::new(),
+            timbre: Vec::new(),
+            breath: Vec::new(),
+        });
     }
 }
 
@@ -1285,6 +1400,144 @@ mod tests {
 
         shared.set_shift(0, 40.0);
         assert_eq!(shared.edits.lock().shifts[0], MAX_TOTAL_SHIFT);
+    }
+
+    /// Clearing a take can be undone: the take comes back with its notes, its corrections and its
+    /// playback. Redo clears it again.
+    #[test]
+    fn a_cleared_take_comes_back_with_undo() {
+        let shared = Shared::new();
+        shared.load_demo();
+        let take = shared.analysis.lock().clone().unwrap();
+        assert!(shared.split_note(2, (take.notes[2].start + take.notes[2].end) / 2));
+        shared.set_shift(1, 2.0);
+        shared.set_time(4, 0.05);
+        shared.render();
+        let notes = shared.analysis.lock().as_ref().unwrap().notes.clone();
+        let shifts = shared.edits.lock().shifts.clone();
+        let ranges = shared.playback.lock().ranges.clone();
+        assert!(!ranges.is_empty());
+
+        shared.clear();
+        assert!(shared.analysis.lock().is_none());
+        assert!(shared.playback.lock().ranges.is_empty());
+        assert!(shared.edits.lock().shifts.is_empty());
+        assert_eq!(shared.save(), SavedTake::default());
+        assert!(shared.edits.lock().can_undo() && !shared.edits.lock().can_redo());
+
+        assert!(shared.undo());
+        shared.render();
+        let restored = shared.analysis.lock().clone().expect("undo brings the take back");
+        assert!(restored.same_take(&take));
+        assert_eq!(restored.notes, notes);
+        assert_eq!(shared.edits.lock().shifts, shifts);
+        assert_eq!(shared.edits.lock().time[4], 0.05);
+        assert_eq!(shared.playback.lock().ranges, ranges);
+
+        assert!(shared.redo());
+        shared.render();
+        assert!(shared.analysis.lock().is_none());
+        assert!(shared.playback.lock().ranges.is_empty());
+        assert!(shared.undo());
+        assert!(shared.analysis.lock().is_some());
+
+        // Clearing when there is nothing to clear leaves nothing to undo.
+        let empty = Shared::new();
+        empty.clear();
+        assert!(!empty.edits.lock().can_undo());
+        // A take recorded at another rate than the host runs at now does not come back.
+        shared.clear();
+        shared.set_host_rate(take.sample_rate * 2.0);
+        assert!(!shared.undo());
+        assert!(shared.analysis.lock().is_none());
+    }
+
+    /// Undone changes can be done again, until a new change is made; a gesture that changes
+    /// nothing leaves both histories alone.
+    #[test]
+    fn undone_changes_can_be_redone() {
+        let shared = Shared::new();
+        shared.load_demo();
+        for (note, shift) in [(0, 1.0), (1, 2.0), (2, 3.0)] {
+            shared.push_undo();
+            shared.set_shift(note, shift);
+            shared.discard_unchanged_undo();
+        }
+        assert!(shared.undo() && shared.undo());
+        assert_eq!(shared.edits.lock().shifts[..3], [1.0, 0.0, 0.0]);
+        assert!(shared.redo());
+        assert_eq!(shared.edits.lock().shifts[..3], [1.0, 2.0, 0.0]);
+
+        // A gesture that ends where it started: nothing to undo, and redo is still there.
+        shared.push_undo();
+        shared.set_shift(5, 1.0);
+        shared.set_shift(5, 0.0);
+        shared.discard_unchanged_undo();
+        assert!(shared.edits.lock().can_redo());
+        assert!(shared.redo());
+        assert_eq!(shared.edits.lock().shifts[..3], [1.0, 2.0, 3.0]);
+        assert!(!shared.redo());
+
+        // A new change after an undo: what was undone cannot be done again.
+        assert!(shared.undo());
+        shared.push_undo();
+        shared.set_shift(4, -1.0);
+        shared.discard_unchanged_undo();
+        assert!(!shared.edits.lock().can_redo() && !shared.redo());
+        assert_eq!(shared.edits.lock().shifts[..5], [1.0, 2.0, 0.0, 0.0, -1.0]);
+
+        // Splitting is undone and redone like the rest.
+        let before = shared.analysis.lock().as_ref().unwrap().notes.clone();
+        shared.push_undo();
+        assert!(shared.split_note(2, (before[2].start + before[2].end) / 2));
+        let split = shared.analysis.lock().as_ref().unwrap().notes.clone();
+        assert!(shared.undo());
+        assert_eq!(shared.analysis.lock().as_ref().unwrap().notes, before);
+        assert!(shared.redo());
+        assert_eq!(shared.analysis.lock().as_ref().unwrap().notes, split);
+    }
+
+    /// The history is bounded: the oldest states are forgotten.
+    #[test]
+    fn the_undo_history_is_bounded() {
+        let shared = Shared::new();
+        shared.load_demo();
+        for step in 1..=MAX_UNDO + 20 {
+            shared.push_undo();
+            shared.set_shift(0, step as f32 * 0.01);
+        }
+        let mut undone = 0;
+        while shared.undo() {
+            undone += 1;
+        }
+        assert_eq!(undone, MAX_UNDO);
+        assert!((shared.edits.lock().shifts[0] - 0.2).abs() < 1.0e-6);
+    }
+
+    /// A capture too short to hold a note, started by mistake, leaves the take that was there
+    /// and its corrections alone.
+    #[test]
+    fn a_capture_too_short_to_be_a_take_leaves_the_take_alone() {
+        let shared = Shared::new();
+        shared.load_demo();
+        shared.push_undo();
+        shared.set_shift(1, 2.0);
+        shared.render();
+        let take = shared.analysis.lock().clone().unwrap();
+        let ranges = shared.playback.lock().ranges.clone();
+
+        let buffer = Arc::new(CaptureBuffer::new(48_000.0, 2.0));
+        buffer.restart(5_000);
+        (0..2_000).for_each(|i| assert!(buffer.push((i as f32 * 0.05).sin())));
+        *shared.capture.lock() = buffer;
+        shared.analyzing.store(true, Ordering::Release);
+        shared.analyze_capture();
+        assert!(!shared.analyzing.load(Ordering::Acquire));
+        let kept = shared.analysis.lock().clone().expect("the take is still there");
+        assert!(Arc::ptr_eq(&kept, &take));
+        assert_eq!(shared.edits.lock().shifts[1], 2.0);
+        assert!(shared.edits.lock().can_undo());
+        assert_eq!(shared.playback.lock().ranges, ranges);
     }
 
     /// The timbre and the breath of a note are settings of their own: kept within their range,
