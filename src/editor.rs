@@ -236,6 +236,11 @@ struct State {
     computing: bool,
     /// The time map last built, with the analysis and the edits it was built for.
     map: Option<(Arc<Analysis>, Vec<NoteEdit>, Arc<TimeMap>)>,
+    /// What was on screen when the interface last asked to be drawn, and when; see [`repaint`].
+    shown: Option<Shown>,
+    drawn_at: f64,
+    /// Something changed that must be drawn, whatever the rest says.
+    redraw: std::sync::atomic::AtomicBool,
 }
 
 /// A rendering that takes less than this is not announced: the words would only flash by.
@@ -300,6 +305,9 @@ impl State {
             computing_since: None,
             computing: false,
             map: None,
+            shown: None,
+            drawn_at: f64::NEG_INFINITY,
+            redraw: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -354,6 +362,7 @@ impl State {
     /// Asks for the playback to be recomputed after a change.
     fn render(&self) {
         self.changed.store(true, Ordering::Relaxed);
+        self.redraw.store(true, Ordering::Relaxed);
         self.shared.request_render();
         (self.run)(Task::Render);
         self.resume();
@@ -588,10 +597,68 @@ pub fn create(
                 setter.set_parameter(revision, (revision.value() + 1) % REVISIONS);
                 setter.end_set_parameter(revision);
             }
-            // The take being recorded and the playhead move without any user action.
-            ctx.request_repaint();
+            repaint(ctx, state);
         },
     )
+}
+
+/// How often the interface is drawn again while nothing moves, in seconds: a safety net for a
+/// change that none of the signs below would catch.
+const IDLE_REPAINT_SECONDS: f64 = 0.5;
+
+/// What the interface showed of the state shared with the other threads when it was last drawn:
+/// a change in any of it is a reason to draw again.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    take: usize,
+    notes: usize,
+    armed: bool,
+    capturing: bool,
+    analyzing: bool,
+    computing: bool,
+    playing: bool,
+    cursor: u32,
+    grid: Option<Tempo>,
+}
+
+/// Asks for the interface to be drawn again, but only when there is something new to see: the
+/// take being recorded, the playhead, a correction being computed and a gesture in progress move
+/// on every frame, and whatever another thread changed shows once. The rest of the time the
+/// window is left alone (egui draws it again by itself when the pointer or the keyboard is used),
+/// instead of being painted sixty times per second for as long as it is open.
+fn repaint(context: &egui::Context, state: &mut State) {
+    let shared = &state.shared;
+    let now = context.input(|input| input.time);
+    let (take, notes) = shared
+        .analysis
+        .lock()
+        .as_ref()
+        .map_or((0, 0), |take| (Arc::as_ptr(take) as usize, take.notes.len()));
+    let shown = Shown {
+        take,
+        notes,
+        armed: shared.armed.load(Ordering::Acquire),
+        capturing: shared.capturing.load(Ordering::Acquire),
+        analyzing: shared.analyzing.load(Ordering::Acquire),
+        computing: state.computing_since.is_some(),
+        playing: shared.playing.load(Ordering::Relaxed),
+        cursor: state.cursor.to_bits(),
+        grid: shared.grid(),
+    };
+    let moving = shown.capturing
+        || shown.analyzing
+        || shown.computing
+        || state.moving
+        || state.listening
+        || state.shaping
+        || state.drag.is_some()
+        || state.seeking.is_some();
+    let changed = state.shown != Some(shown) || state.redraw.swap(false, Ordering::Relaxed);
+    state.shown = Some(shown);
+    if moving || changed || now - state.drawn_at >= IDLE_REPAINT_SECONDS {
+        state.drawn_at = now;
+        context.request_repaint();
+    }
 }
 
 /// The colours and sizes of the interface.
@@ -2515,6 +2582,8 @@ mod tests {
         cursor: egui::CursorIcon,
         /// The interface is drawn in its resizable window, as in a host, when this is set.
         window: Option<Arc<EguiState>>,
+        /// The last frame asked to be drawn again at once.
+        redrawn: bool,
     }
 
     impl Rig {
@@ -2543,6 +2612,7 @@ mod tests {
                 time: 0.0,
                 cursor: egui::CursorIcon::Default,
                 window: None,
+                redrawn: false,
             };
             // The first frames lay the interface out: a pointer only finds what was drawn before.
             rig.frame(Vec::new());
@@ -2566,14 +2636,21 @@ mod tests {
             self.time += 1.0 / 60.0;
             let state = &mut self.state;
             let egui_state = self.window.clone();
-            let output = self.context.run(input, |context| match &egui_state {
-                Some(egui_state) => window(context, egui_state, state),
-                None => {
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show(context, |ui| frame(ui, state));
+            let output = self.context.run(input, |context| {
+                match &egui_state {
+                    Some(egui_state) => window(context, egui_state, state),
+                    None => {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(context, |ui| frame(ui, state));
+                    }
                 }
+                repaint(context, state);
             });
+            self.redrawn = output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| viewport.repaint_delay.is_zero());
             self.cursor = output.platform_output.cursor_icon;
             for task in std::mem::take(&mut *self.tasks.lock()) {
                 match task {
@@ -2994,6 +3071,70 @@ mod tests {
         assert_eq!(rig.state.selected, Some(last));
         let start = rig.analysis().frame_time(rig.analysis().notes[last].start);
         assert!((rig.state.view.t0..rig.state.view.t0 + rig.state.view.t_span).contains(&start));
+    }
+
+    /// The window is not painted on every frame for as long as it is open: only while something
+    /// moves (the playhead, a capture, a correction being computed, a gesture), once when another
+    /// thread changed what is shown, and now and then otherwise.
+    #[test]
+    fn the_interface_is_only_drawn_when_something_changes() {
+        let mut rig = Rig::new(|_| {});
+        let drawn = |rig: &mut Rig, frames: usize| {
+            (0..frames)
+                .filter(|_| {
+                    rig.frame(Vec::new());
+                    rig.redrawn
+                })
+                .count()
+        };
+        drawn(&mut rig, 10);
+        // Two seconds with nothing going on: a few safety redraws (egui draws two frames for each),
+        // not a hundred and twenty.
+        let idle = drawn(&mut rig, 120);
+        assert!((2..=10).contains(&idle), "{idle} redraws while idle");
+
+        // The take played from the plugin: the playhead moves on every frame.
+        rig.key(egui::Key::Space, egui::Modifiers::NONE);
+        assert!(rig.state.listening);
+        rig.audio(0.1);
+        assert_eq!(drawn(&mut rig, 20), 20);
+        rig.key(egui::Key::Space, egui::Modifiers::NONE);
+        drawn(&mut rig, 10);
+        assert!(drawn(&mut rig, 60) <= 6);
+
+        // The host starts playing: seen at once, and followed while its playhead is in the take.
+        let shared = rig.state.shared.clone();
+        let start = rig.analysis().start_pos;
+        shared.playing.store(true, Ordering::Relaxed);
+        let mut followed = 0;
+        for frame in 0..20 {
+            shared.play_pos.store(start + 48_000 + frame * 800, Ordering::Relaxed);
+            rig.frame(Vec::new());
+            followed += rig.redrawn as usize;
+        }
+        assert_eq!(followed, 20);
+        shared.playing.store(false, Ordering::Relaxed);
+        rig.frame(Vec::new());
+        assert!(rig.redrawn, "the host stopping is not shown");
+        drawn(&mut rig, 10);
+
+        // A correction computed elsewhere, a capture, a take restored by the host: each is shown.
+        shared.request_render();
+        assert_eq!(drawn(&mut rig, 5), 5);
+        shared.render();
+        drawn(&mut rig, 10);
+        assert!(drawn(&mut rig, 60) <= 6);
+        shared.armed.store(true, Ordering::Release);
+        rig.frame(Vec::new());
+        assert!(rig.redrawn);
+        shared.capturing.store(true, Ordering::Release);
+        assert_eq!(drawn(&mut rig, 10), 10);
+        shared.capturing.store(false, Ordering::Release);
+        shared.armed.store(false, Ordering::Release);
+        drawn(&mut rig, 10);
+        shared.load_demo();
+        rig.frame(Vec::new());
+        assert!(rig.redrawn, "a new take is not shown");
     }
 
     /// A correction that takes a while to compute is announced in the top bar, and only then.
