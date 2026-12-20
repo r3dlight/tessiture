@@ -128,6 +128,8 @@ pub struct Strings {
     pub armed_title: &'static str,
     pub armed_detail: &'static str,
     pub analyzing: &'static str,
+    /// A correction is being computed: what is heard meanwhile is the take before it.
+    pub computing: &'static str,
     pub no_take: &'static str,
     pub no_take_detail: &'static str,
     /// Number of detected notes, with the right plural.
@@ -231,6 +233,7 @@ static FR: Strings = Strings {
     armed_title: "Prêt à capturer",
     armed_detail: "Lancez la lecture : la prise démarre et s'arrête avec elle.",
     analyzing: "Analyse…",
+    computing: "Calcul de la correction…",
     no_take: "Aucune prise",
     no_take_detail: "Cliquez sur Capturer, puis lancez la lecture sur le passage à analyser.",
     notes_detected: |n| {
@@ -336,6 +339,7 @@ static EN: Strings = Strings {
     armed_title: "Ready to capture",
     armed_detail: "Start playback: the take starts and stops with it.",
     analyzing: "Analysing…",
+    computing: "Computing the correction…",
     no_take: "No take",
     no_take_detail: "Click Capture, then play the passage you want to analyse.",
     notes_detected: |n| {

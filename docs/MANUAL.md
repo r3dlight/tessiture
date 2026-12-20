@@ -48,7 +48,8 @@ This manual covers how to use the plugin. To install it, or to build it, see the
 From top to bottom:
 
 - **Top bar.** **Capture**, **Clear**, **Undo**, **Redo**, **Original**, **Transpose**, the state of the take (number of
-  notes, length), then the zoom buttons **-** and **+**, **Show all** and the language switch
+  notes, length, or "Computing the correction…" while a change is still being worked out and the
+  previous version is the one heard), then the zoom buttons **-** and **+**, **Show all** and the language switch
   (**FR** / **EN**).
 - **Edit bar.** The scale (two lists, root and type), **Correct all** for pitch, **Quantize** for
   timing, each with its strength in percent, then the **Listen** button and the position of the

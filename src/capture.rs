@@ -244,8 +244,9 @@ impl Edits {
 #[derive(Default)]
 pub struct Playback {
     /// The take with its notes transposed, channel by channel (one for a mono take, two for a
-    /// stereo one); empty if nothing moved.
-    pub wet: Vec<Vec<f32>>,
+    /// stereo one); empty if nothing moved. Shared, so that whoever needs a copy of it takes the
+    /// lock for an instant only; the audio thread never holds a reference of its own.
+    pub wet: Arc<Vec<Vec<f32>>>,
     /// Ranges of `wet` (sorted, disjoint) that differ from the take.
     pub ranges: Vec<(usize, usize)>,
     /// Length of the fade at the edges of each range.
@@ -422,6 +423,14 @@ impl AuditionPlayer {
     }
 }
 
+/// The groups of notes rendered last, kept so that only what changed is computed again.
+#[derive(Default)]
+struct Rendered {
+    /// The analysis the groups were rendered for: their note indices mean nothing for another.
+    take: Option<Arc<Analysis>>,
+    groups: Vec<(shift::Group, Vec<NoteEdit>, Segment)>,
+}
+
 pub struct Shared {
     /// The current buffer; it is replaced when the host changes the sample rate.
     pub capture: Mutex<Arc<CaptureBuffer>>,
@@ -443,8 +452,16 @@ pub struct Shared {
     pub playback: Mutex<Playback>,
     /// Listening to the original take, to compare.
     pub listen_original: AtomicBool,
-    /// Last groups of notes rendered, with the edits that produced them.
-    shifted: Mutex<Vec<(shift::Group, Vec<NoteEdit>, Segment)>>,
+    /// Last groups of notes rendered, with the edits that produced them. Only locked for an
+    /// instant, never while a group is being computed.
+    shifted: Mutex<Rendered>,
+    /// Held for the whole of a rendering, so that two of them do not run at once and publish in
+    /// the wrong order. Only threads that render take it: the interface never waits on it.
+    rendering: Mutex<()>,
+    /// Number of the last rendering asked for by the interface, and of the last one whose result
+    /// is out: while they differ, a rendering is pending.
+    render_wanted: AtomicU64,
+    render_done: AtomicU64,
     /// The note the user wants to hear, until the background task has prepared it.
     audition_wanted: Mutex<Option<Listen>>,
     /// Where the take is being played from the plugin itself, in samples of the take as it is
@@ -482,7 +499,10 @@ impl Shared {
             edits: Mutex::new(Edits::default()),
             playback: Mutex::new(Playback::default()),
             listen_original: AtomicBool::new(false),
-            shifted: Mutex::new(Vec::new()),
+            shifted: Mutex::new(Rendered::default()),
+            rendering: Mutex::new(()),
+            render_wanted: AtomicU64::new(0),
+            render_done: AtomicU64::new(0),
             audition_wanted: Mutex::new(None),
             listen_pos: AtomicI64::new(-1),
             audition: Mutex::new(Audition::default()),
@@ -707,7 +727,7 @@ impl Shared {
     /// Starts again from a take with no note moved.
     fn reset_edits(&self, notes: usize) {
         *self.edits.lock() = Edits::untouched(notes);
-        self.shifted.lock().clear();
+        self.forget_rendered();
         // The old buffer is freed here, outside the lock the audio thread tries to take.
         let previous = std::mem::take(&mut *self.playback.lock());
         drop(previous);
@@ -815,7 +835,7 @@ impl Shared {
                 }
             });
             // The note indices changed: the groups already rendered no longer apply.
-            self.shifted.lock().clear();
+            self.forget_rendered();
         }
         if !same_take {
             // What was rendered belongs to another take. Freed here, outside the lock the audio
@@ -1021,8 +1041,35 @@ impl Shared {
         edits.time = offsets;
     }
 
-    /// Recomputes what the audio thread plays from the current edits. Call it off the audio thread.
+    /// Frees the groups rendered so far. The lock is only held for the swap: a rendering in
+    /// progress does not make the caller wait.
+    fn forget_rendered(&self) {
+        let previous = std::mem::take(&mut *self.shifted.lock());
+        drop(previous);
+    }
+
+    /// Notes that the interface asked for a rendering: until its result is out,
+    /// [`is_rendering`](Self::is_rendering) is true.
+    pub fn request_render(&self) {
+        self.render_wanted.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// True while a rendering asked for by the interface has not published its result.
+    pub fn is_rendering(&self) -> bool {
+        self.render_done.load(Ordering::SeqCst) < self.render_wanted.load(Ordering::SeqCst)
+    }
+
+    /// Recomputes what the audio thread plays from the current edits. Call it off the audio thread
+    /// and off the interface thread: it may take a while, and renderings run one at a time.
     pub fn render(&self) {
+        let _one_at_a_time = self.rendering.lock();
+        // What is rendered below is at least as recent as this request.
+        let request = self.render_wanted.load(Ordering::SeqCst);
+        self.render_current();
+        self.render_done.fetch_max(request, Ordering::SeqCst);
+    }
+
+    fn render_current(&self) {
         let Some(analysis) = self.analysis.lock().clone() else {
             return;
         };
@@ -1034,10 +1081,20 @@ impl Shared {
             return;
         }
 
-        // Only the groups of notes whose edits changed are rendered again.
+        // Only the groups of notes whose edits changed are rendered again. The groups rendered
+        // last are taken out of the shared state: nothing is locked while the new ones are
+        // computed.
         let plan = shift::plan(&analysis, &wanted);
-        let mut shifted = self.shifted.lock();
-        let mut previous = std::mem::take(&mut *shifted);
+        let mut previous = {
+            let mut rendered = self.shifted.lock();
+            let same = rendered.take.as_ref().is_some_and(|take| Arc::ptr_eq(take, &analysis));
+            if same {
+                std::mem::take(&mut rendered.groups)
+            } else {
+                Vec::new()
+            }
+        };
+        let mut groups = Vec::with_capacity(plan.groups.len());
         for group in plan.groups {
             let edits = wanted[group.notes.clone()].to_vec();
             let entry = match previous
@@ -1050,12 +1107,12 @@ impl Shared {
                     (group, edits, segment)
                 }
             };
-            shifted.push(entry);
+            groups.push(entry);
         }
-        let segments: Vec<&Segment> = shifted.iter().map(|(_, _, segment)| segment).collect();
+        let segments: Vec<&Segment> = groups.iter().map(|(_, _, segment)| segment).collect();
         let (wet, ranges) = shift::mix(&analysis, &segments);
         let mut next = Playback {
-            wet,
+            wet: Arc::new(wet),
             ranges,
             fade: shift::fade_len(analysis.sample_rate),
             start_pos: analysis.start_pos,
@@ -1069,6 +1126,11 @@ impl Shared {
             .is_some_and(|current| Arc::ptr_eq(current, &analysis));
         if still_current {
             std::mem::swap(&mut *self.playback.lock(), &mut next);
+            let mut kept = Rendered {
+                take: Some(analysis),
+                groups,
+            };
+            std::mem::swap(&mut *self.shifted.lock(), &mut kept);
         }
     }
 
@@ -1151,13 +1213,15 @@ impl Shared {
         };
         // The take played from a point on follows the "Original" switch, as the transport does.
         let original = origin.is_some() && self.listen_original.load(Ordering::Relaxed);
-        let channels: Vec<Vec<f32>> = {
+        // The lock the audio thread tries to take is only held to get hold of the rendering, not
+        // while the sound is copied out of it.
+        let wet = {
             let playback = self.playback.lock();
-            if playback.wet.is_empty() || original {
-                analysis.channels().into_iter().map(cut).collect()
-            } else {
-                playback.wet.iter().map(|channel| cut(channel)).collect()
-            }
+            (!playback.wet.is_empty() && !original).then(|| playback.wet.clone())
+        };
+        let channels: Vec<Vec<f32>> = match &wet {
+            Some(wet) => wet.iter().map(|channel| cut(channel)).collect(),
+            None => analysis.channels().into_iter().map(cut).collect(),
         };
         self.publish_audition(channels, fade, origin);
     }
@@ -1538,6 +1602,65 @@ mod tests {
         assert_eq!(shared.edits.lock().shifts[1], 2.0);
         assert!(shared.edits.lock().can_undo());
         assert_eq!(shared.playback.lock().ranges, ranges);
+    }
+
+    /// While a rendering is in progress, nothing the interface does waits for it: undoing,
+    /// splitting, clearing and saving all return at once. The interface is told that a rendering
+    /// is pending until its result is out.
+    #[test]
+    fn the_interface_never_waits_for_a_rendering() {
+        let shared = Arc::new(Shared::new());
+        shared.load_demo();
+        let take = shared.analysis.lock().clone().unwrap();
+        shared.push_undo();
+        shared.set_shift(1, 2.0);
+        assert!(!shared.is_rendering());
+        shared.request_render();
+        assert!(shared.is_rendering());
+        shared.render();
+        assert!(!shared.is_rendering());
+
+        // A rendering that does not end: the lock renderings hold from start to finish is taken.
+        let busy = shared.rendering.lock();
+        shared.request_render();
+        let (done, finished) = std::sync::mpsc::channel();
+        let interface = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.push_undo();
+                assert!(shared.split_note(2, (take.notes[2].start + take.notes[2].end) / 2));
+                assert!(shared.undo());
+                assert!(shared.redo());
+                let _ = shared.save();
+                shared.request_audition(0);
+                shared.stop_audition();
+                shared.clear();
+                assert!(shared.undo());
+                shared.set_host_rate(take.sample_rate);
+                done.send(()).unwrap();
+            })
+        };
+        finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the interface waited for the rendering");
+        interface.join().unwrap();
+        assert!(shared.is_rendering());
+        drop(busy);
+        shared.render();
+        assert!(!shared.is_rendering());
+        // What is played is what a rendering from scratch gives.
+        let scratch = Shared::new();
+        *scratch.analysis.lock() = shared.analysis.lock().clone();
+        *scratch.edits.lock() = Edits {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            set_aside: Vec::new(),
+            ..std::mem::take(&mut *shared.edits.lock())
+        };
+        scratch.render();
+        assert!(!scratch.playback.lock().ranges.is_empty());
+        assert_eq!(scratch.playback.lock().ranges, shared.playback.lock().ranges);
+        assert_eq!(scratch.playback.lock().wet, shared.playback.lock().wet);
     }
 
     /// The timbre and the breath of a note are settings of their own: kept within their range,

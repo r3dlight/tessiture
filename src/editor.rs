@@ -230,7 +230,14 @@ struct State {
     hint: Option<&'static str>,
     /// The playhead is being dragged: the place last asked for during the gesture, and when.
     seeking: Option<(f32, f64)>,
+    /// Since when a rendering has been pending, and whether the top bar says so: only once it
+    /// has lasted long enough to be noticed.
+    computing_since: Option<f64>,
+    computing: bool,
 }
+
+/// A rendering that takes less than this is not announced: the words would only flash by.
+const COMPUTING_NOTICE_SECONDS: f64 = 0.15;
 
 struct NoteDrag {
     note: usize,
@@ -288,6 +295,8 @@ impl State {
             seek: None,
             hint: None,
             seeking: None,
+            computing_since: None,
+            computing: false,
         }
     }
 
@@ -332,6 +341,7 @@ impl State {
     /// Asks for the playback to be recomputed after a change.
     fn render(&self) {
         self.changed.store(true, Ordering::Relaxed);
+        self.shared.request_render();
         (self.run)(Task::Render);
         self.resume();
     }
@@ -800,6 +810,14 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             }
         });
 
+        // A correction that is still being computed: what is heard meanwhile is the take as it
+        // was before it.
+        let now = ui.input(|input| input.time);
+        state.computing_since = shared.is_rendering().then(|| state.computing_since.unwrap_or(now));
+        state.computing = state
+            .computing_since
+            .is_some_and(|since| now - since >= COMPUTING_NOTICE_SECONDS);
+
         ui.add_space(8.0);
         let (status, color) = if capturing {
             let seconds = shared.capture.lock().seconds();
@@ -808,6 +826,8 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             (text.armed.to_owned(), TEXT)
         } else if analyzing {
             (text.analyzing.to_owned(), TEXT)
+        } else if state.computing {
+            (text.computing.to_owned(), TEXT)
         } else if let Some(analysis) = analysis {
             let notes = (text.notes_detected)(analysis.notes.len());
             (format!("{notes}  ·  {duration:.1} s"), TEXT_DIM)
@@ -2658,6 +2678,29 @@ mod tests {
         rig.frame(Vec::new());
         assert_eq!(rig.state.shared.edits.lock().timbre, vec![1.0; notes]);
         assert_eq!(rig.renders, 0);
+    }
+
+    /// A correction that takes a while to compute is announced in the top bar, and only then.
+    #[test]
+    fn a_pending_rendering_is_announced() {
+        let mut rig = Rig::new(|_| {});
+        rig.state.shared.set_shift(0, 2.0);
+        rig.state.render();
+        rig.frame(Vec::new());
+        // The host ran it at once: nothing to announce.
+        assert!(!rig.state.computing && rig.renders == 1);
+
+        // A rendering the host has not finished yet.
+        rig.state.shared.request_render();
+        rig.frame(Vec::new());
+        assert!(!rig.state.computing, "announced before it could be noticed");
+        for _ in 0..12 {
+            rig.frame(Vec::new());
+        }
+        assert!(rig.state.computing);
+        rig.state.shared.render();
+        rig.frame(Vec::new());
+        assert!(!rig.state.computing);
     }
 
     #[test]

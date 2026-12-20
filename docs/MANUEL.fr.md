@@ -49,7 +49,8 @@ Ce manuel décrit l'utilisation du plugin. Pour l'installer ou le compiler, voye
 De haut en bas :
 
 - **Barre du haut.** **Capturer**, **Effacer**, **Annuler**, **Rétablir**, **Original**, **Transposer**, l'état de la prise
-  (nombre de notes, durée), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
+  (nombre de notes, durée, ou « Calcul de la correction… » tant qu'une modification est encore en
+  cours de calcul et que c'est la version précédente qui s'entend), puis les boutons de zoom **-** et **+**, **Tout voir** et le choix de la
   langue (**FR** / **EN**).
 - **Barre d'édition.** La gamme (deux listes, tonique et type), **Tout corriger** pour la hauteur,
   **Tout caler** pour le rythme, chacun avec sa force en pourcentage, puis le bouton **Écouter** et
