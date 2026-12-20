@@ -14,7 +14,7 @@ pub mod scale;
 pub mod shift;
 pub mod tract;
 
-use capture::{AuditionPlayer, CaptureBuffer, Shared, MAX_CAPTURE_SECONDS};
+use capture::{AuditionPlayer, CaptureBuffer, Recorder, Shared, MAX_CAPTURE_SECONDS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::atomic::Ordering;
@@ -25,7 +25,8 @@ pub struct Tessiture {
     shared: Arc<Shared>,
     /// Copy of the current buffer for the audio thread, which never takes a lock.
     capture: Arc<CaptureBuffer>,
-    capturing: bool,
+    /// Follows the transport to start and end the take.
+    recorder: Recorder,
     /// Plays the note the user clicks or drags, while the transport is stopped.
     audition: AuditionPlayer,
     /// The transport is taken as stopped whatever the host says: only set by a demo mode, where
@@ -137,7 +138,7 @@ impl Default for Tessiture {
             }),
             shared,
             capture,
-            capturing: false,
+            recorder: Recorder::default(),
             audition: AuditionPlayer::default(),
             stopped: matches!(std::env::var("TESSITURE_DEMO").as_deref(), Ok("low" | "listen")),
         }
@@ -218,7 +219,7 @@ impl Plugin for Tessiture {
         self.capture = current.clone();
         drop(current);
         self.shared.set_host_rate(buffer_config.sample_rate);
-        self.capturing = false;
+        self.recorder.reset();
         self.shared.capturing.store(false, Ordering::Release);
         true
     }
@@ -230,12 +231,17 @@ impl Plugin for Tessiture {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let transport = context.transport();
-        let playing = transport.playing && !self.stopped;
-        let position = transport.pos_samples().unwrap_or(0);
-        self.shared.playing.store(playing, Ordering::Relaxed);
-        self.shared.play_pos.store(position, Ordering::Relaxed);
+        let rolling = transport.playing && !self.stopped;
+        // Where this block starts in the song. A host that plays without saying where it is gets
+        // its input back untouched: a take can neither be captured nor played back in its place
+        // without a position.
+        let position = transport.pos_samples().filter(|_| rolling);
+        self.shared.playing.store(rolling, Ordering::Relaxed);
+        if let Some(position) = position {
+            self.shared.play_pos.store(position, Ordering::Relaxed);
+        }
         // Tempo grid, to draw it and snap time-shifted notes to it.
-        if let (Some(bpm), Some(beats)) = (transport.tempo, transport.pos_beats()) {
+        if let (Some(bpm), Some(beats), Some(position)) = (transport.tempo, transport.pos_beats(), position) {
             let seconds = position as f64 / transport.sample_rate as f64;
             let bar = match (transport.time_sig_numerator, transport.time_sig_denominator) {
                 (Some(numerator), Some(denominator)) if numerator > 0 && denominator > 0 => {
@@ -250,29 +256,21 @@ impl Plugin for Tessiture {
             });
         }
 
+        // The take starts with playback once armed. It stops with playback, when it is disarmed,
+        // when the buffer is full, or when the transport jumps.
         let armed = self.shared.armed.load(Ordering::Acquire);
-        if armed && playing && !self.capturing {
-            self.capture.restart(position);
-            self.capturing = true;
+        let was_capturing = self.recorder.is_active();
+        let ended = {
+            let channels = buffer.as_slice_immutable();
+            match (channels.first(), channels.last()) {
+                (Some(left), Some(right)) => self.recorder.block(&self.capture, armed, position, left, right),
+                _ => false,
+            }
+        };
+        if self.recorder.is_active() && !was_capturing {
             self.shared.capturing.store(true, Ordering::Release);
         }
-
-        let mut full = false;
-        if self.capturing && armed && playing {
-            let channels = buffer.as_slice_immutable();
-            if let (Some(left), Some(right)) = (channels.first(), channels.last()) {
-                for (&left, &right) in left.iter().zip(right.iter()) {
-                    if !self.capture.push_stereo(left, right) {
-                        full = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // The take stops with playback, when it is disarmed, or when the buffer is full.
-        if self.capturing && (!armed || !playing || full) {
-            self.capturing = false;
+        if ended {
             self.shared.armed.store(false, Ordering::Release);
             self.shared.analyzing.store(true, Ordering::Release);
             self.shared.capturing.store(false, Ordering::Release);
@@ -281,9 +279,11 @@ impl Plugin for Tessiture {
 
         // Playback of the moved notes. If the interface happens to be replacing the rendering, this
         // block keeps the input as it is rather than wait for the lock.
-        if playing && !self.capturing && !self.shared.listen_original.load(Ordering::Relaxed) {
-            if let Some(playback) = self.shared.playback.try_lock() {
-                playback.process(position, buffer.as_slice());
+        if let Some(position) = position.filter(|_| !self.recorder.is_active() && !ended) {
+            if !self.shared.listen_original.load(Ordering::Relaxed) {
+                if let Some(playback) = self.shared.playback.try_lock() {
+                    playback.process(position, buffer.as_slice());
+                }
             }
         }
 
@@ -291,7 +291,7 @@ impl Plugin for Tessiture {
         if let Some(audition) = self.shared.audition.try_lock() {
             let heard = self
                 .audition
-                .process(&audition, playing || self.capturing, buffer.as_slice());
+                .process(&audition, rolling || self.recorder.is_active(), buffer.as_slice());
             // Where the take is being played from the plugin itself, for the interface.
             self.shared
                 .listen_pos

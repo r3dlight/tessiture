@@ -73,6 +73,10 @@ during playback.
 2. Start the host's playback over the passage you want. The waveform scrolls during the capture.
 3. Stop playback, or click **Stop**. The analysis starts and the notes appear.
 
+The take also ends by itself if the host's playhead jumps while it is being captured, at the end of
+a loop for instance: a take is one passage played straight through. Switch the loop off, or capture
+again, to get a longer one.
+
 Good to know:
 
 - A take lasts five minutes at most.

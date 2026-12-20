@@ -74,6 +74,10 @@ pendant la lecture.
 2. Lancez la lecture de l'hôte sur le passage voulu. La forme d'onde défile pendant la capture.
 3. Arrêtez la lecture, ou cliquez sur **Arrêter**. L'analyse démarre et les notes s'affichent.
 
+La prise s'arrête aussi d'elle-même si la tête de lecture de l'hôte saute pendant la capture, à la
+fin d'une boucle par exemple : une prise est un passage joué d'une traite. Désactivez la boucle, ou
+refaites la capture, pour en avoir une plus longue.
+
 À savoir :
 
 - Une prise dure au plus cinq minutes.

@@ -125,6 +125,68 @@ impl CaptureBuffer {
     }
 }
 
+/// What the audio thread does with the take from one block to the next: it starts with playback
+/// once armed, and ends with it, when it is disarmed, when the buffer is full, or when the
+/// transport jumps (a loop, a click in the timeline). A take that went on across a jump would
+/// hold two passages end to end and be played back out of place.
+#[derive(Default)]
+pub struct Recorder {
+    active: bool,
+    /// Transport position the next block must start at for playback to have been linear.
+    expected: i64,
+}
+
+impl Recorder {
+    /// True while a take is being captured.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Forgets the take in progress, if any.
+    pub fn reset(&mut self) {
+        self.active = false;
+    }
+
+    /// Handles one block. `position` is where the block starts in the song, or `None` while the
+    /// host is stopped or does not say where it is: nothing is captured then, since a take with
+    /// no position could not be played back in its place. Returns `true` when a take just ended
+    /// and is ready to be analysed. Wait-free and without allocation: called on the audio thread.
+    pub fn block(
+        &mut self,
+        capture: &CaptureBuffer,
+        armed: bool,
+        position: Option<i64>,
+        left: &[f32],
+        right: &[f32],
+    ) -> bool {
+        let Some(position) = position.filter(|_| armed) else {
+            return std::mem::take(&mut self.active);
+        };
+        if !self.active {
+            capture.restart(position);
+            self.active = true;
+        } else if (position - self.expected).abs() > Self::slack(left.len()) {
+            // The transport jumped: the take ends just before the jump.
+            self.active = false;
+            return true;
+        }
+        self.expected = position + left.len() as i64;
+        for (&left, &right) in left.iter().zip(right) {
+            if !capture.push_stereo(left, right) {
+                self.active = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// How far from the expected position a block may start without being a jump: hosts that
+    /// derive the position from seconds or beats round it, and a loop is never this short.
+    fn slack(block: usize) -> i64 {
+        block.max(64) as i64
+    }
+}
+
 /// The note moves decided by the user.
 #[derive(Default)]
 pub struct Edits {
@@ -1661,6 +1723,71 @@ mod tests {
         assert!(!scratch.playback.lock().ranges.is_empty());
         assert_eq!(scratch.playback.lock().ranges, shared.playback.lock().ranges);
         assert_eq!(scratch.playback.lock().wet, shared.playback.lock().wet);
+    }
+
+    /// The audio thread, block by block: `blocks` gives where each one starts, or `None` while
+    /// the host is stopped. Returns how many takes ended.
+    fn record(recorder: &mut Recorder, capture: &CaptureBuffer, armed: bool, blocks: &[Option<i64>]) -> usize {
+        let block = [0.25f32; 256];
+        blocks
+            .iter()
+            .filter(|&&position| recorder.block(capture, armed, position, &block, &block))
+            .count()
+    }
+
+    /// A take starts with playback once armed, follows it block after block and ends with it.
+    #[test]
+    fn a_take_follows_linear_playback() {
+        let capture = CaptureBuffer::new(48_000.0, 1.0);
+        let mut recorder = Recorder::default();
+        // Not armed, or stopped: nothing is captured.
+        assert_eq!(record(&mut recorder, &capture, false, &[Some(0), Some(256)]), 0);
+        assert_eq!(record(&mut recorder, &capture, true, &[None, None]), 0);
+        assert!(!recorder.is_active() && capture.is_empty());
+
+        // Positions a sample off, as a host that rounds them gives, are still linear playback.
+        let blocks = [Some(9_000), Some(9_256), Some(9_513), Some(9_768)];
+        assert_eq!(record(&mut recorder, &capture, true, &blocks), 0);
+        assert!(recorder.is_active());
+        assert_eq!((capture.start_pos(), capture.len()), (9_000, 4 * 256));
+        // The host stops: the take ends, once.
+        assert_eq!(record(&mut recorder, &capture, true, &[None, None]), 1);
+        assert!(!recorder.is_active());
+        assert_eq!(capture.len(), 4 * 256);
+
+        // Disarmed during playback: the take ends too.
+        assert_eq!(record(&mut recorder, &capture, true, &[Some(0), Some(256)]), 0);
+        assert_eq!(record(&mut recorder, &capture, false, &[Some(512)]), 1);
+        assert_eq!(capture.len(), 2 * 256);
+    }
+
+    /// A loop or a jump of the transport ends the take where it happens: what comes after would
+    /// not be where the take says it is.
+    #[test]
+    fn a_transport_jump_ends_the_take() {
+        for jump in [0, 40_000, 9_000 + 2 * 256 + 2_000] {
+            let capture = CaptureBuffer::new(48_000.0, 1.0);
+            let mut recorder = Recorder::default();
+            let blocks = [Some(9_000), Some(9_256), Some(jump), Some(jump + 256)];
+            // The take ends at the jump; the caller disarms, so nothing starts again after it.
+            assert_eq!(record(&mut recorder, &capture, true, &blocks[..3]), 1, "{jump}");
+            assert!(!recorder.is_active());
+            assert_eq!(record(&mut recorder, &capture, false, &blocks[3..]), 0);
+            assert_eq!((capture.start_pos(), capture.len()), (9_000, 2 * 256), "{jump}");
+        }
+    }
+
+    /// A full buffer ends the take as well.
+    #[test]
+    fn a_full_buffer_ends_the_take() {
+        let capture = CaptureBuffer::new(1_000.0, 0.6);
+        let mut recorder = Recorder::default();
+        assert_eq!(
+            record(&mut recorder, &capture, true, &[Some(0), Some(256), Some(512)]),
+            1
+        );
+        assert!(!recorder.is_active());
+        assert_eq!(capture.len(), capture.capacity());
     }
 
     /// The timbre and the breath of a note are settings of their own: kept within their range,

@@ -319,8 +319,11 @@ corner switches it, and the choice is saved with the plugin state, so with the h
 - The level display in the overview shows the take as recorded, not the shifted notes.
 - One take at a time, 5 minutes at most.
 - Each instance reserves the memory for the take as soon as it is loaded (about 58 MB at 48 kHz).
-- A transport jump or loop during the capture is not handled, and the take carries on as if playback
-  were linear.
+- A take is one linear passage. When the transport jumps during the capture (a loop, a click in the
+  timeline), the take ends there and is analysed as it is; capture again with the loop switched off
+  to get more.
+- A host that plays without telling the plugin where it is in the song gets its input back
+  untouched: nothing can be captured or played back in its place without a position.
 - Only Linux has been tried. nih-plug also supports Windows and macOS, but nothing has been tested
   there.
 

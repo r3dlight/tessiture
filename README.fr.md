@@ -333,8 +333,11 @@ l'hôte.
 - Le niveau affiché dans la vue d'ensemble est celui de la prise, pas celui des notes décalées.
 - Une seule prise à la fois, de 5 minutes au maximum.
 - Chaque instance réserve la mémoire de la prise dès son chargement (environ 58 Mo à 48 kHz).
-- Un saut ou une boucle du transport pendant la capture n'est pas géré, et la prise continue comme
-  si la lecture était linéaire.
+- Une prise est un passage d'un seul tenant. Quand le transport saute pendant la capture (une
+  boucle, un clic dans la timeline), la prise s'arrête là et est analysée telle quelle ; refaites la
+  capture sans la boucle pour en avoir davantage.
+- Un hôte qui joue sans dire au plugin où il en est dans le morceau retrouve son entrée intacte :
+  sans position, rien ne peut être capturé ni rejoué à sa place.
 - Seul Linux a été essayé. nih-plug gère aussi Windows et macOS, mais rien n'a été testé.
 
 ## Développement
