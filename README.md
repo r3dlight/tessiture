@@ -286,6 +286,22 @@ are analysed again when they are opened, as they always were.
 | Double-click, or "Show all" | Fit the whole take |
 | Click or drag in the overview | Go there |
 
+### Keyboard
+
+| Key | Effect |
+|---|---|
+| Left, Right | Select the previous or the next note, and hear it |
+| Up, Down | Move the selected note to the next note of the scale |
+| Alt + Up, Alt + Down | Move it by a plain semitone, off the scale if need be |
+| Delete or Backspace | Put the selected note back as it was sung |
+| Space | Listen to the take from the cursor, or stop |
+| Ctrl + Z | Undo |
+| Ctrl + Shift + Z, or Ctrl + Y | Redo |
+
+The keyboard only reaches the plugin while its window has the focus: click in it first. Each press
+of an arrow is one step for **Undo**. While the host plays, Space does nothing in the plugin, and
+depending on the host a key pressed in the plugin window may not reach the host either.
+
 Note names follow Bitwig's convention, where middle C (MIDI note 60) is **C3**.
 
 ### Language

@@ -298,6 +298,23 @@ enregistrés avant qu'il existe sont analysés de nouveau à l'ouverture, comme 
 | Double-clic, ou « Tout voir » | Recadrer sur toute la prise |
 | Clic ou glisser dans la vue d'ensemble | Aller à cet endroit |
 
+### Clavier
+
+| Touche | Effet |
+|---|---|
+| Gauche, Droite | Sélectionner la note précédente ou suivante, et l'entendre |
+| Haut, Bas | Déplacer la note sélectionnée sur la note suivante de la gamme |
+| Alt + Haut, Alt + Bas | La déplacer d'un simple demi-ton, hors de la gamme s'il le faut |
+| Suppr ou Retour arrière | Remettre la note sélectionnée comme elle a été chantée |
+| Espace | Écouter la prise depuis le curseur, ou arrêter |
+| Ctrl + Z | Annuler |
+| Ctrl + Maj + Z, ou Ctrl + Y | Rétablir |
+
+Le clavier n'atteint le plugin que lorsque sa fenêtre a le focus : cliquez d'abord dedans. Chaque
+appui sur une flèche est une étape pour **Annuler**. Pendant que l'hôte joue, Espace ne fait rien
+dans le plugin, et selon l'hôte une touche frappée dans la fenêtre du plugin peut ne pas lui
+parvenir non plus.
+
 Les noms de notes suivent la convention de Bitwig, où le do central (note MIDI 60) est **C3**.
 
 ### Langue

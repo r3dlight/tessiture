@@ -313,6 +313,20 @@ on every track.
 | Click or drag | Place the playback cursor; while listening, the sound follows it |
 | Double-click | Listen to the take from that point |
 
+| On the keyboard | Effect |
+|---|---|
+| Left, Right | Select the previous or the next note, and hear it |
+| Up, Down | Move the selected note to the next note of the scale |
+| Alt + Up, Alt + Down | Move it by a plain semitone, off the scale if need be |
+| Delete or Backspace | Put the selected note back as it was sung |
+| Space | Listen to the take from the cursor, or stop |
+| Ctrl + Z | Undo |
+| Ctrl + Shift + Z, or Ctrl + Y | Redo |
+
+The keyboard only reaches the plugin while its window has the focus: click in it first. Each press
+of an arrow is one step for **Undo**. While the host plays, Space does nothing in the plugin, and
+depending on the host a key pressed in the plugin window may not reach the host either.
+
 ## Tips for a natural result
 
 - **Correct little.** A green note does not need touching. Start with the red ones.

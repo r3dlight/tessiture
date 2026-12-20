@@ -234,6 +234,8 @@ struct State {
     /// has lasted long enough to be noticed.
     computing_since: Option<f64>,
     computing: bool,
+    /// The time map last built, with the analysis and the edits it was built for.
+    map: Option<(Arc<Analysis>, Vec<NoteEdit>, Arc<TimeMap>)>,
 }
 
 /// A rendering that takes less than this is not announced: the words would only flash by.
@@ -297,6 +299,7 @@ impl State {
             seeking: None,
             computing_since: None,
             computing: false,
+            map: None,
         }
     }
 
@@ -313,9 +316,19 @@ impl State {
         (0..analysis.notes.len()).map(|index| edits.note(index)).collect()
     }
 
-    /// Where each instant of the take ends up once the notes are shifted in time.
-    fn time_map(&self, analysis: &Analysis) -> TimeMap {
-        TimeMap::new(analysis, &self.note_edits(analysis))
+    /// Where each instant of the take ends up once the notes are shifted in time. The map is
+    /// only built again when the notes or their edits changed: several parts of the interface
+    /// ask for it on every frame.
+    fn time_map(&mut self, analysis: &Arc<Analysis>) -> Arc<TimeMap> {
+        let edits = self.note_edits(analysis);
+        if let Some((take, with, map)) = &self.map {
+            if Arc::ptr_eq(take, analysis) && *with == edits {
+                return map.clone();
+            }
+        }
+        let map = Arc::new(TimeMap::new(analysis, &edits));
+        self.map = Some((analysis.clone(), edits, map.clone()));
+        map
     }
 
     /// The host's tempo grid, expressed in take time.
@@ -379,6 +392,104 @@ impl State {
         self.seek = Some((seconds, now));
         self.shared.request_listen((seconds * analysis.sample_rate) as usize);
         (self.run)(Task::Audition);
+    }
+
+    /// Starts or stops playing the take from the plugin, as the Listen button does. Does nothing
+    /// while the host plays or a take is being captured.
+    fn toggle_listen(&mut self, analysis: &Analysis, now: f64) {
+        if self.shared.playing.load(Ordering::Relaxed) || self.shared.capturing.load(Ordering::Acquire) {
+            return;
+        }
+        if self.listening {
+            self.stop_listening();
+        } else {
+            // From the end, there is nothing left to hear: start over.
+            let from = if self.cursor > analysis.duration() - 0.05 {
+                0.0
+            } else {
+                self.cursor
+            };
+            self.listen_from(analysis, from, now);
+        }
+    }
+
+    /// Puts a note back as it was sung: one undo step, then a new rendering.
+    fn restore_note(&mut self, index: usize) {
+        let shared = self.shared.clone();
+        shared.push_undo();
+        shared.set_shift(index, 0.0);
+        shared.set_shape(index, 1.0, 1.0);
+        shared.set_tone(index, 1.0, 1.0);
+        shared.set_time(index, 0.0);
+        shared.discard_unchanged_undo();
+        self.render();
+    }
+
+    /// Moves a note one step up or down: to the next note of the scale, or by a plain semitone
+    /// when `free`, as far as a note can go. One undo step, and the note is heard where it lands.
+    fn nudge(&mut self, analysis: &Analysis, index: usize, up: bool, free: bool) {
+        let Some(note) = analysis.notes.get(index) else {
+            return;
+        };
+        let heard = note.pitch + self.shared.edits.lock().note(index).shift;
+        let scale = *self.scale.read();
+        let target = if free {
+            heard + if up { 1.0 } else { -1.0 }
+        } else {
+            // The first note of the scale past where the note is heard; a note that is all but
+            // on one goes to the next.
+            let mut midi = if up {
+                (heard + 0.01).floor() as i32 + 1
+            } else {
+                (heard - 0.01).ceil() as i32 - 1
+            };
+            for _ in 0..12 {
+                if scale.contains(midi) {
+                    break;
+                }
+                midi += if up { 1 } else { -1 };
+            }
+            midi as f32
+        };
+        let shift = target - note.pitch;
+        if shift.abs() > MAX_SHIFT + 1.0e-4 {
+            return;
+        }
+        self.shared.push_undo();
+        self.shared.set_shift(index, shift);
+        self.shared.discard_unchanged_undo();
+        self.render();
+        self.audition(index);
+    }
+
+    /// Selects the note before or after the selected one (the first or the last one when none
+    /// is), brings it into view and plays it.
+    fn select_neighbour(&mut self, analysis: &Arc<Analysis>, forward: bool) {
+        let count = analysis.notes.len();
+        if count == 0 {
+            return;
+        }
+        let index = match (self.selected.filter(|&index| index < count), forward) {
+            (Some(index), true) => (index + 1).min(count - 1),
+            (Some(index), false) => index.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => count - 1,
+        };
+        self.selected = Some(index);
+        let note = &analysis.notes[index];
+        let map = self.time_map(analysis);
+        let heard = |frame: usize| map.forward_seconds(analysis.sample_rate, analysis.frame_time(frame));
+        let (start, end) = (heard(note.start), heard(note.end));
+        if start < self.view.t0 || end > self.view.t0 + self.view.t_span {
+            self.view.t0 = (start + end) / 2.0 - self.view.t_span / 2.0;
+            self.view.clamp(analysis.duration());
+        }
+        let pitch = note.pitch + self.shared.edits.lock().note(index).shift;
+        if pitch < self.view.p0 + 1.0 || pitch > self.view.p0 + self.view.p_span - 1.0 {
+            self.view.p0 = pitch - self.view.p_span / 2.0;
+            self.view.clamp(analysis.duration());
+        }
+        self.audition(index);
     }
 
     fn stop_listening(&mut self) {
@@ -570,11 +681,12 @@ fn frame(ui: &mut egui::Ui, state: &mut State) {
         }
     }
     state.hint = None;
+    shortcuts(ui, state, analysis.as_ref());
     toolbar(ui, toolbar_rect, state, analysis.as_deref());
     edit_bar(ui, edit_rect, state, analysis.as_deref());
     shape_bar(ui, shape_rect, state, analysis.as_deref());
     let cursor = piano_roll(ui, roll_rect, state, analysis.clone());
-    overview(ui, overview_rect, state, analysis.as_deref());
+    overview(ui, overview_rect, state, analysis.as_ref());
     let corner = grip_rect(full);
     let resizing = ui.rect_contains_pointer(corner) && !no_hover();
     if resizing {
@@ -582,6 +694,65 @@ fn frame(ui: &mut egui::Ui, state: &mut State) {
     }
     hints(ui, hints_rect, cursor, state.hint, state.text);
     grip(ui, corner, resizing);
+}
+
+/// Keyboard shortcuts, while the plugin window has the keyboard and no field is being typed in:
+/// Ctrl + Z undoes and Ctrl + Shift + Z (or Ctrl + Y) redoes; Space plays the take from the
+/// plugin or stops it; Left and Right select the previous or the next note; Up and Down move the
+/// selected note to the next note of the scale (by a plain semitone with Alt); Delete or
+/// Backspace puts it back as it was sung.
+fn shortcuts(ui: &egui::Ui, state: &mut State, analysis: Option<&Arc<Analysis>>) {
+    use egui::{Key, Modifiers};
+    let typing = ui.memory(|memory| memory.focused().is_some());
+    // A gesture in progress keeps the notes to itself.
+    let busy = state.drag.is_some() || state.shaping || state.shared.capturing.load(Ordering::Acquire);
+    if typing || busy {
+        return;
+    }
+    // Alt is read from the key events themselves as well: they carry the modifiers the windowing
+    // system attached to them, whatever the window knows of the keyboard otherwise.
+    let (now, alt) = ui.input(|input| {
+        let on_key = input
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::Key { pressed: true, modifiers, .. } if modifiers.alt));
+        (input.time, input.modifiers.alt || on_key)
+    });
+    let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|input| input.consume_key(modifiers, key));
+    // The longest shortcut first: extra modifiers do not keep a shorter one from matching.
+    if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+        state.redo();
+        return;
+    }
+    if pressed(Modifiers::COMMAND, Key::Z) {
+        state.undo();
+        return;
+    }
+    let Some(analysis) = analysis else {
+        return;
+    };
+    if pressed(Modifiers::NONE, Key::Space) {
+        state.toggle_listen(analysis, now);
+    }
+    for (key, forward) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
+        if pressed(Modifiers::NONE, key) {
+            state.select_neighbour(analysis, forward);
+        }
+    }
+    let Some(selected) = state.selected.filter(|&index| index < analysis.notes.len()) else {
+        return;
+    };
+    for (key, up) in [(Key::ArrowUp, true), (Key::ArrowDown, false)] {
+        if pressed(Modifiers::NONE, key) {
+            state.nudge(analysis, selected, up, alt);
+        }
+    }
+    if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
+        let edited = state.shared.edits.lock().note(selected) != NoteEdit::NONE;
+        if edited {
+            state.restore_note(selected);
+        }
+    }
 }
 
 /// TESSITURE_NO_HOVER=1 ignores hovering, for screenshots without a pointer.
@@ -991,18 +1162,8 @@ fn edit_bar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&
                 .on_hover_text(tip)
                 .on_disabled_hover_text(if host_plays { text.listen_host_tip } else { tip });
         if let (true, Some(analysis)) = (listen.clicked(), analysis) {
-            if state.listening {
-                state.stop_listening();
-            } else {
-                // From the end, there is nothing left to hear: start over.
-                let from = if state.cursor > analysis.duration() - 0.05 {
-                    0.0
-                } else {
-                    state.cursor
-                };
-                let now = ui.input(|input| input.time);
-                state.listen_from(analysis, from, now);
-            }
+            let now = ui.input(|input| input.time);
+            state.toggle_listen(analysis, now);
         }
         if let Some(analysis) = analysis {
             let clock = |seconds: f32| {
@@ -1287,7 +1448,8 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
 
     let roll = painter.with_clip_rect(area);
     let edits = state.note_edits(&analysis);
-    let map = TimeMap::new(&analysis, &edits);
+    // Built again only if the gesture handled above changed something.
+    let map = state.time_map(&analysis);
     let rate = analysis.sample_rate;
 
     // Outside the take, the grid is darkened.
@@ -1680,13 +1842,8 @@ fn note_menu(ui: &mut egui::Ui, state: &mut State, analysis: &Analysis) {
         ui.close_menu();
     }
     if item(ui, text.menu_restore, edit != NoteEdit::NONE) {
-        done(state, &|| {
-            shared.set_shift(index, 0.0);
-            shared.set_shape(index, 1.0, 1.0);
-            shared.set_tone(index, 1.0, 1.0);
-            shared.set_time(index, 0.0);
-            true
-        });
+        state.menu = None;
+        state.restore_note(index);
         ui.close_menu();
     }
 }
@@ -2178,7 +2335,7 @@ fn draw_live(painter: &egui::Painter, rect: Rect, area: Rect, live: &LiveEnvelop
 
 /// Overview of the take: level, notes and frame of the visible area. Clicking or dragging moves the
 /// view.
-fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Analysis>) {
+fn overview(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&Arc<Analysis>>) {
     let response = ui.interact(rect, ui.id().with("overview"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_rgb(17, 18, 22));
@@ -2437,6 +2594,19 @@ mod tests {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             }]);
+        }
+
+        /// A key pressed and let go, with the modifiers held.
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }]);
+            }
         }
 
         fn click(&mut self, at: Pos2) {
@@ -2732,6 +2902,98 @@ mod tests {
         assert!(rig.state.drag.is_none());
         rig.button(from - vec2(0.0, 80.0), false);
         rig.frame(Vec::new());
+    }
+
+    /// The keyboard: the arrows select a note and move it along the scale, Delete puts it back,
+    /// Ctrl + Z and Ctrl + Shift + Z undo and redo, Space plays the take and stops it.
+    #[test]
+    fn the_keyboard_selects_moves_restores_undoes_and_listens() {
+        use egui::{Key, Modifiers};
+        let none = Modifiers::NONE;
+        let mut rig = Rig::new(|_| {});
+        *rig.state.scale.write() = Scale {
+            root: 0,
+            kind: ScaleKind::Major,
+        };
+        let analysis = rig.analysis();
+        let shared = rig.state.shared.clone();
+        let heard = |index: usize| analysis.notes[index].pitch + shared.edits.lock().shifts[index];
+
+        // Right selects the first note, then the next ones; Left goes back, and stops at the ends.
+        rig.key(Key::ArrowRight, none);
+        assert_eq!(rig.state.selected, Some(0));
+        rig.key(Key::ArrowRight, none);
+        rig.key(Key::ArrowRight, none);
+        assert_eq!(rig.state.selected, Some(2));
+        rig.key(Key::ArrowLeft, none);
+        assert_eq!(rig.state.selected, Some(1));
+        assert_eq!(rig.renders, 0);
+
+        // Note 1 was sung a little above C: Up takes it to D, Up again to E, Down back to D. Each
+        // press is one rendering and one undo step.
+        assert!((heard(1) - 60.15).abs() < 0.1);
+        rig.key(Key::ArrowUp, none);
+        assert_eq!(heard(1), 62.0);
+        rig.key(Key::ArrowUp, none);
+        assert_eq!(heard(1), 64.0);
+        rig.key(Key::ArrowDown, none);
+        assert_eq!(heard(1), 62.0);
+        assert_eq!(rig.renders, 3);
+        // With Alt, a plain semitone, off the scale.
+        rig.key(Key::ArrowUp, Modifiers::ALT);
+        assert_eq!(heard(1), 63.0);
+
+        // Ctrl + Z goes back one press at a time, Ctrl + Shift + Z and Ctrl + Y forward again.
+        rig.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(heard(1), 62.0);
+        rig.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(heard(1), 64.0);
+        rig.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(heard(1), 62.0);
+        rig.key(Key::Y, Modifiers::COMMAND);
+        assert_eq!(heard(1), 63.0);
+
+        // Delete puts the selected note back as it was sung, and that is undone like the rest.
+        rig.key(Key::Delete, none);
+        assert_eq!(shared.edits.lock().note(1), NoteEdit::NONE);
+        rig.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(heard(1), 63.0);
+        rig.key(Key::Backspace, none);
+        assert_eq!(shared.edits.lock().note(1), NoteEdit::NONE);
+        // A note cannot be taken further than an octave.
+        for _ in 0..12 {
+            rig.key(Key::ArrowDown, none);
+        }
+        // The C an octave below is a little more than an octave away: the note stops on the D.
+        assert!(shared.edits.lock().shifts[1] >= -MAX_SHIFT - 1.0e-4);
+        assert_eq!(heard(1), 50.0);
+
+        // Space plays the take from the cursor, and stops it.
+        rig.key(Key::Space, none);
+        assert!(rig.state.listening);
+        assert_eq!(rig.playing_from(), Some(0.0));
+        rig.audio(0.2);
+        rig.key(Key::Space, none);
+        assert!(!rig.state.listening);
+        // While the host plays, Space is left alone.
+        shared.playing.store(true, Ordering::Relaxed);
+        rig.key(Key::Space, none);
+        assert!(!rig.state.listening);
+        shared.playing.store(false, Ordering::Relaxed);
+
+        // With no note selected, the arrows that move a note and Delete do nothing.
+        let mut rig = Rig::new(|_| {});
+        rig.key(Key::ArrowUp, none);
+        rig.key(Key::Delete, none);
+        assert_eq!(rig.renders, 0);
+        assert!(!rig.state.shared.edits.lock().any() && !rig.state.shared.edits.lock().can_undo());
+        // Left from nowhere selects the last note, and the view follows it.
+        rig.state.view.zoom_time(6.0, 0.5);
+        rig.key(Key::ArrowLeft, none);
+        let last = rig.analysis().notes.len() - 1;
+        assert_eq!(rig.state.selected, Some(last));
+        let start = rig.analysis().frame_time(rig.analysis().notes[last].start);
+        assert!((rig.state.view.t0..rig.state.view.t0 + rig.state.view.t_span).contains(&start));
     }
 
     /// A correction that takes a while to compute is announced in the top bar, and only then.

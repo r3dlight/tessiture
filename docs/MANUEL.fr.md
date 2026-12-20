@@ -325,6 +325,21 @@ pouvez donc en poser un par piste.
 | Clic ou glisser | Placer le curseur de lecture ; pendant l'écoute, le son le suit |
 | Double-clic | Écouter la prise depuis cet endroit |
 
+| Au clavier | Effet |
+|---|---|
+| Gauche, Droite | Sélectionner la note précédente ou suivante, et l'entendre |
+| Haut, Bas | Déplacer la note sélectionnée sur la note suivante de la gamme |
+| Alt + Haut, Alt + Bas | La déplacer d'un simple demi-ton, hors de la gamme s'il le faut |
+| Suppr ou Retour arrière | Remettre la note sélectionnée comme elle a été chantée |
+| Espace | Écouter la prise depuis le curseur, ou arrêter |
+| Ctrl + Z | Annuler |
+| Ctrl + Maj + Z, ou Ctrl + Y | Rétablir |
+
+Le clavier n'atteint le plugin que lorsque sa fenêtre a le focus : cliquez d'abord dedans. Chaque
+appui sur une flèche est une étape pour **Annuler**. Pendant que l'hôte joue, Espace ne fait rien
+dans le plugin, et selon l'hôte une touche frappée dans la fenêtre du plugin peut ne pas lui
+parvenir non plus.
+
 ## Conseils pour un résultat naturel
 
 - **Corrigez peu.** Une note verte n'a pas besoin d'être touchée. Commencez par les rouges.
