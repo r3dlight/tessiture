@@ -276,6 +276,12 @@ stockée telle que l'hôte l'a fournie, en 32 bits flottants, mono ou stéréo. 
 sur ses deux canaux est stockée en mono. Si le projet est rouvert à une autre fréquence
 d'échantillonnage, la prise est abandonnée, car ses positions ne correspondraient plus au transport.
 
+L'état contient aussi ce que l'analyse a lu dans la prise : la courbe de hauteur, le niveau et la
+hauteur de chaque note. Un projet rouvert retrouve donc ses notes et ses corrections exactement
+comme elles ont été enregistrées, même avec une version ultérieure du plugin qui détecterait la
+hauteur autrement. L'état porte un numéro de version (`VERSION` dans `src/persist.rs`) ; les projets
+enregistrés avant qu'il existe sont analysés de nouveau à l'ouverture, comme ils l'ont toujours été.
+
 ### Navigation
 
 | Geste | Effet |

@@ -51,6 +51,8 @@ pub struct Analysis {
     /// RMS level of each frame.
     pub rms: Vec<f32>,
     pub peak_rms: f32,
+    /// Level below which a frame counts as silence in this take.
+    pub gate: f32,
     pub notes: Vec<Note>,
     /// The take itself, so that its notes can be transposed: its only channel, or the mono mix of
     /// its two channels. Shared between versions of the analysis that only differ in their
@@ -86,9 +88,8 @@ impl Analysis {
     /// True if the frame holds a sound without a pitch (a consonant, a breath) rather than a note or
     /// silence.
     pub fn is_noise(&self, frame: usize) -> bool {
-        let gate = ABSOLUTE_GATE.max(self.peak_rms * RELATIVE_GATE);
         match (self.pitch.get(frame), self.rms.get(frame)) {
-            (Some(pitch), Some(&level)) => pitch.is_nan() && level >= gate,
+            (Some(pitch), Some(&level)) => pitch.is_nan() && level >= self.gate,
             _ => false,
         }
     }
@@ -99,6 +100,17 @@ impl Analysis {
             return None;
         }
         note_from(&self.pitch, &self.rms, start, end)
+    }
+
+    /// What a project keeps of the analysis; see [`Reading`].
+    pub fn reading(&self) -> Reading {
+        Reading {
+            hop: self.hop,
+            pitch: self.pitch.clone(),
+            rms: self.rms.clone(),
+            gate: self.gate,
+            notes: self.notes.clone(),
+        }
     }
 
     /// True if the other analysis is about the same take (only the notes may differ).
@@ -127,18 +139,78 @@ pub fn hz_to_midi(hz: f32) -> f32 {
     69.0 + 12.0 * (hz / 440.0).log2()
 }
 
-/// Full analysis of a take from its channels: one, or two of the same length. Two channels that
+/// What the analysis found in a take, as a project keeps it: with it the take comes back with the
+/// same notes whatever the analysis has become since.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    pub hop: usize,
+    pub pitch: Vec<f32>,
+    pub rms: Vec<f32>,
+    pub gate: f32,
+    pub notes: Vec<Note>,
+}
+
+impl Reading {
+    /// True if the reading can be that of a take of `n_samples` samples: one value per frame,
+    /// levels that are numbers, and notes in order inside the take.
+    pub fn fits(&self, n_samples: usize) -> bool {
+        let frames = self.pitch.len();
+        self.hop > 0
+            && frames == n_samples / self.hop + 1
+            && self.rms.len() == frames
+            && self.pitch.iter().all(|pitch| !pitch.is_infinite())
+            && self.rms.iter().all(|level| level.is_finite() && *level >= 0.0)
+            && self.gate.is_finite()
+            && self.notes.iter().all(|note| {
+                note.start < note.end && note.end <= frames && note.pitch.is_finite() && note.level.is_finite()
+            })
+            && self.notes.windows(2).all(|pair| pair[0].end <= pair[1].start)
+    }
+}
+
+/// The signal the pitch is read on, and the two channels of a stereo take. Two channels that
 /// carry the same signal make a mono take.
-pub fn analyze_channels(mut channels: Vec<Vec<f32>>, sample_rate: f32, start_pos: i64) -> Analysis {
+fn listen_to(mut channels: Vec<Vec<f32>>) -> (Vec<f32>, Option<[Vec<f32>; 2]>) {
     let right = if channels.len() > 1 { channels.pop() } else { None };
     let left = channels.pop().unwrap_or_default();
     match right {
-        Some(right) if right != left => {
-            let mut analysis = analyze(&Analysis::mono_mix(&left, &right), sample_rate, start_pos);
-            analysis.stereo = Some(Arc::new([left, right]));
-            analysis
-        }
-        _ => analyze(&left, sample_rate, start_pos),
+        Some(right) if right != left => (Analysis::mono_mix(&left, &right), Some([left, right])),
+        _ => (left, None),
+    }
+}
+
+/// Full analysis of a take from its channels: one, or two of the same length. Two channels that
+/// carry the same signal make a mono take.
+pub fn analyze_channels(channels: Vec<Vec<f32>>, sample_rate: f32, start_pos: i64) -> Analysis {
+    let (mono, stereo) = listen_to(channels);
+    let mut analysis = analyze(&mono, sample_rate, start_pos);
+    analysis.stereo = stereo.map(Arc::new);
+    analysis
+}
+
+/// The analysis of a take as a project kept it: nothing is detected again. `reading` must fit
+/// the take; see [`Reading::fits`].
+pub fn from_reading(channels: Vec<Vec<f32>>, sample_rate: f32, start_pos: i64, reading: Reading) -> Analysis {
+    let (mono, stereo) = listen_to(channels);
+    let Reading {
+        hop,
+        pitch,
+        rms,
+        gate,
+        notes,
+    } = reading;
+    Analysis {
+        sample_rate,
+        hop,
+        n_samples: mono.len(),
+        start_pos,
+        peak_rms: rms.iter().copied().fold(0.0f32, f32::max),
+        pitch,
+        rms,
+        gate,
+        notes,
+        samples: Arc::new(mono),
+        stereo: stereo.map(Arc::new),
     }
 }
 
@@ -168,6 +240,7 @@ pub fn analyze(samples: &[f32], sample_rate: f32, start_pos: i64) -> Analysis {
         pitch,
         rms,
         peak_rms,
+        gate,
         notes,
         samples: Arc::new(samples.to_vec()),
         stereo: None,

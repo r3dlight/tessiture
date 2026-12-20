@@ -4,6 +4,7 @@
 //! the take bit for bit. The analysis therefore finds exactly the same notes, and the corrections,
 //! identified by the index of their note, land in the right place.
 
+use crate::analysis::{Note, Reading};
 use crate::capture::Shared;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -11,9 +12,16 @@ use nih_plug::params::persist::PersistentField;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Version of the state written now. Version 0 only held the take and the bounds of its notes:
+/// the pitch was detected again on reload, so the notes depended on the analysis of the day.
+pub const VERSION: u32 = 1;
+
 /// What is written to the plugin state. An empty take has an empty `pcm` field.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct SavedTake {
+    /// Version of the format; missing (zero) from projects saved before it was numbered.
+    #[serde(default)]
+    pub version: u32,
     pub sample_rate: f32,
     /// Transport position (in samples) at the start of the take.
     pub start_pos: i64,
@@ -45,6 +53,23 @@ pub struct SavedTake {
     pub timbre: Vec<f32>,
     #[serde(default)]
     pub breath: Vec<f32>,
+    /// What the analysis read in the take, from version 1 on: with it the notes and the
+    /// corrections come back exactly, whatever the analysis has become since. Number of samples
+    /// between two frames, pitch and level of each frame (see [`encode_bits`]), and the level
+    /// below which a frame is silence.
+    #[serde(default)]
+    pub hop: usize,
+    #[serde(default)]
+    pub pitch: String,
+    #[serde(default)]
+    pub rms: String,
+    #[serde(default)]
+    pub gate: f32,
+    /// Central pitch and mean level of each note of `notes`.
+    #[serde(default)]
+    pub note_pitches: Vec<f32>,
+    #[serde(default)]
+    pub note_levels: Vec<f32>,
 }
 
 impl SavedTake {
@@ -64,12 +89,49 @@ impl SavedTake {
             .all(|channel| channel.len() == channels[0].len())
             .then_some(channels)
     }
+
+    /// What the analysis had read in the take when it was saved, if the state holds it and it
+    /// fits a take of `n_samples` samples. `None` for an older state or a damaged one: the take
+    /// is then analysed again.
+    pub fn reading(&self, n_samples: usize) -> Option<Reading> {
+        if self.version == 0
+            || self.notes.len() != self.note_pitches.len()
+            || self.notes.len() != self.note_levels.len()
+        {
+            return None;
+        }
+        let notes = self
+            .notes
+            .iter()
+            .zip(self.note_pitches.iter().zip(&self.note_levels))
+            .map(|(&(start, end), (&pitch, &level))| Note {
+                start,
+                end,
+                pitch,
+                level,
+            })
+            .collect();
+        let reading = Reading {
+            hop: self.hop,
+            pitch: decode_bits(&self.pitch)?,
+            rms: decode_bits(&self.rms)?,
+            gate: self.gate,
+            notes,
+        };
+        reading.fits(n_samples).then_some(reading)
+    }
 }
 
 /// A channel as base64. The bytes of the samples are grouped by rank (all the lowest bytes, then
 /// the next ones, up to the highest): nothing is lost, and the host, which compresses the state,
 /// makes it about a third smaller than with the samples one after the other.
 pub fn encode(samples: &[f32]) -> String {
+    encode_bits(samples)
+}
+
+/// Like [`encode`], for values that are read back bit for bit: a pitch curve says where the take
+/// has no pitch with values that are not numbers.
+pub fn encode_bits(samples: &[f32]) -> String {
     let bytes: Vec<u8> = (0..4)
         .flat_map(|rank| samples.iter().map(move |sample| sample.to_le_bytes()[rank]))
         .collect();
@@ -78,7 +140,18 @@ pub fn encode(samples: &[f32]) -> String {
 
 /// Returns `None` if the string is not valid base64. A value that is not a number becomes a zero.
 pub fn decode(channel: &str) -> Option<Vec<f32>> {
-    let bytes = STANDARD.decode(channel).ok()?;
+    let mut samples = decode_bits(channel)?;
+    for sample in &mut samples {
+        if !sample.is_finite() {
+            *sample = 0.0;
+        }
+    }
+    Some(samples)
+}
+
+/// Reads back what [`encode_bits`] wrote. Returns `None` if the string is not valid base64.
+pub fn decode_bits(values: &str) -> Option<Vec<f32>> {
+    let bytes = STANDARD.decode(values).ok()?;
     let count = bytes.len() / 4;
     Some(
         (0..count)
@@ -90,7 +163,6 @@ pub fn decode(channel: &str) -> Option<Vec<f32>> {
                     bytes[3 * count + index],
                 ])
             })
-            .map(|sample| if sample.is_finite() { sample } else { 0.0 })
             .collect(),
     )
 }
@@ -327,6 +399,73 @@ mod tests {
         shared.restore(&damaged);
         assert!(shared.analysis.lock().is_none());
         assert!(!shared.analyzing.load(Ordering::Acquire));
+    }
+
+    /// From version 1 on, the state holds what the analysis read in the take: the notes and the
+    /// corrections come back as they were saved, even where today's analysis would read the take
+    /// otherwise.
+    #[test]
+    fn a_saved_take_comes_back_whatever_the_analysis_has_become() {
+        let original = Shared::new();
+        original.load_demo();
+        let detected = original.analysis.lock().clone().unwrap();
+        original.set_shift(2, 1.5);
+        original.set_time(5, 0.03);
+        let mut saved = serde_json_like(&original.save());
+        assert_eq!(saved.version, VERSION);
+
+        // A reading no analysis of this take would give: every pitch a third of a semitone up,
+        // one frame less in the first note, and the second note gone.
+        let pitch: Vec<f32> = detected.pitch.iter().map(|pitch| pitch + 0.33).collect();
+        saved.pitch = encode_bits(&pitch);
+        saved.note_pitches.iter_mut().for_each(|pitch| *pitch += 0.33);
+        saved.notes[0].1 -= 1;
+        for list in [&mut saved.shifts, &mut saved.drift, &mut saved.vibrato, &mut saved.time] {
+            list.remove(1);
+        }
+        for list in [
+            &mut saved.timbre,
+            &mut saved.breath,
+            &mut saved.note_pitches,
+            &mut saved.note_levels,
+        ] {
+            list.remove(1);
+        }
+        saved.notes.remove(1);
+        let saved = serde_json_like(&saved);
+
+        let reloaded = Shared::new();
+        reloaded.restore(&saved);
+        let restored = reloaded.analysis.lock().clone().expect("the take is restored");
+        assert_eq!(restored.notes.len(), detected.notes.len() - 1);
+        assert_eq!(restored.notes[0].end, detected.notes[0].end - 1);
+        assert_eq!(restored.notes[1].pitch, detected.notes[2].pitch + 0.33);
+        assert_eq!(restored.gate, detected.gate);
+        assert_eq!(restored.rms, detected.rms);
+        assert_eq!(restored.peak_rms, detected.peak_rms);
+        // The frames without a pitch are still without one.
+        assert_eq!(restored.pitch.len(), pitch.len());
+        assert!(restored
+            .pitch
+            .iter()
+            .zip(&pitch)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(restored.pitch.iter().any(|pitch| pitch.is_nan()));
+        // The corrections are those of the notes that were saved.
+        assert_eq!(reloaded.edits.lock().shifts[1], 1.5);
+        assert_eq!(reloaded.edits.lock().time[4], 0.03);
+        assert!(!reloaded.playback.lock().ranges.is_empty());
+        assert_eq!(reloaded.save(), saved);
+
+        // A reading that does not fit the take is set aside, and the take analysed again.
+        let mut damaged = original.save();
+        damaged.rms = encode_bits(&detected.rms[1..]);
+        let fallback = Shared::new();
+        fallback.restore(&damaged);
+        let analysed = fallback.analysis.lock().clone().unwrap();
+        assert_eq!(analysed.notes, detected.notes);
+        assert_eq!(analysed.pitch.len(), detected.pitch.len());
+        assert_eq!(fallback.edits.lock().shifts[2], 1.5);
     }
 
     /// A demo take saved at the given rate.

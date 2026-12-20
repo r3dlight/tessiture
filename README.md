@@ -264,6 +264,12 @@ and per channel at 48 kHz before compression. A stereo track that carries the sa
 channels is stored as mono. If the project is reopened at another sample rate, the take is dropped,
 because its positions would no longer match the transport.
 
+The state also holds what the analysis read in the take: the pitch curve, the level, and the pitch
+of each note. A reopened project therefore gets its notes and its corrections back exactly as they
+were saved, even with a later version of the plugin that would detect the pitch differently. The
+state carries a version number (`VERSION` in `src/persist.rs`); projects saved before it existed
+are analysed again when they are opened, as they always were.
+
 ### Navigation
 
 | Gesture | Effect |

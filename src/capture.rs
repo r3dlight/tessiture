@@ -505,6 +505,13 @@ impl Shared {
             ..
         } = self.edits.lock().snapshot(&[]);
         SavedTake {
+            version: persist::VERSION,
+            hop: analysis.hop,
+            pitch: persist::encode_bits(&analysis.pitch),
+            rms: persist::encode_bits(&analysis.rms),
+            gate: analysis.gate,
+            note_pitches: analysis.notes.iter().map(|note| note.pitch).collect(),
+            note_levels: analysis.notes.iter().map(|note| note.level).collect(),
             sample_rate: analysis.sample_rate,
             start_pos: analysis.start_pos,
             pcm: String::new(),
@@ -554,6 +561,17 @@ impl Shared {
             // A take recorded at another rate than the host's is not worth analysing.
             && self.host_rate().is_none_or(|rate| rate == saved.sample_rate);
         let result = valid.then(|| {
+            // A state that holds what the analysis had read gives the take back as it was: the
+            // notes, and with them the corrections, do not depend on how the pitch is detected
+            // today.
+            if let Some(reading) = saved.reading(channels[0].len()) {
+                return Arc::new(crate::analysis::from_reading(
+                    channels,
+                    saved.sample_rate,
+                    saved.start_pos,
+                    reading,
+                ));
+            }
             let analysis = crate::analysis::analyze_channels(channels, saved.sample_rate, saved.start_pos);
             // The saved segmentation (which the user may have retouched) replaces the one the
             // analysis just rebuilt, if it is consistent with the take.
