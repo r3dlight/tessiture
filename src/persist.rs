@@ -505,6 +505,45 @@ mod tests {
         assert_eq!(reloaded.save().version, VERSION);
     }
 
+    /// A state whose sizes are out of any sensible range is damaged: it leaves no take, and
+    /// nothing is reserved or computed from what it claims.
+    #[test]
+    fn a_state_with_sizes_out_of_range_leaves_no_take() {
+        let sound = saved_at(48_000.0);
+        let restores = |saved: &SavedTake| {
+            let shared = Shared::new();
+            shared.restore(saved);
+            let restored = shared.analysis.lock().is_some();
+            restored
+        };
+        assert!(restores(&sound));
+        for rate in [1.0e12, f32::INFINITY, f32::NAN, 768_001.0, 7_999.0, 0.0, -48_000.0] {
+            let saved = SavedTake {
+                sample_rate: rate,
+                ..sound.clone()
+            };
+            assert!(!restores(&saved), "{rate}");
+            // The same without what the analysis had read: the take would be analysed again.
+            assert!(!restores(&SavedTake { version: 0, ..saved }), "{rate}");
+        }
+        for start_pos in [i64::MIN, i64::MAX, (1 << 48) + 1] {
+            let saved = SavedTake {
+                start_pos,
+                ..sound.clone()
+            };
+            assert!(!restores(&saved), "{start_pos}");
+        }
+        // A take that starts before the song does, as during a count-in, is fine.
+        assert!(restores(&SavedTake {
+            start_pos: -96_000,
+            ..sound.clone()
+        }));
+        // A distance between frames that fits nothing sets the reading aside, not the take.
+        for hop in [0, 1, usize::MAX] {
+            assert!(restores(&SavedTake { hop, ..sound.clone() }), "{hop}");
+        }
+    }
+
     /// A demo take saved at the given rate.
     fn saved_at(rate: f32) -> SavedTake {
         let samples = synth_melody(rate, &[(57.0, 0.4, 0.1), (60.0, 0.4, 0.1)], 0.0);

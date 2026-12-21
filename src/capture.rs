@@ -12,6 +12,17 @@ use std::sync::Arc;
 /// A capture shorter than this is not a take.
 pub const MIN_TAKE_SECONDS: f32 = 0.1;
 
+/// Sample rates a saved take may claim. A state that says otherwise is damaged, and analysing it
+/// would reserve memory in proportion to the rate it claims: enough, with a rate that is far out,
+/// to bring the host down. No interface runs faster than the upper bound.
+pub const MIN_SAMPLE_RATE: f32 = 8_000.0;
+pub const MAX_SAMPLE_RATE: f32 = 768_000.0;
+
+/// Furthest from the start of the song a saved take may claim to start, in samples either way:
+/// more than eleven years at the highest sample rate. Past it the state is damaged, and the
+/// positions computed from it on the audio thread could overflow.
+pub const MAX_START_POS: i64 = 1 << 48;
+
 /// Maximum length of a take.
 pub const MAX_CAPTURE_SECONDS: f32 = 300.0;
 
@@ -755,8 +766,9 @@ impl Shared {
     fn restore_take(&self, saved: &SavedTake) {
         let channels = saved.audio().unwrap_or_default();
         let valid = channels.first().is_some_and(|channel| !channel.is_empty())
-            && saved.sample_rate.is_finite()
-            && saved.sample_rate >= 8_000.0
+            // A rate that is not a number fails the comparison as well.
+            && (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&saved.sample_rate)
+            && saved.start_pos.unsigned_abs() <= MAX_START_POS as u64
             // A take recorded at another rate than the host's is not worth analysing.
             && self.host_rate().is_none_or(|rate| rate == saved.sample_rate);
         let result = valid.then(|| {
