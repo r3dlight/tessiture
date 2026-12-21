@@ -232,28 +232,25 @@ impl Plugin for Tessiture {
     ) -> ProcessStatus {
         let transport = context.transport();
         let rolling = transport.playing && !self.stopped;
+        // The position is read whether the host plays or not: the tempo grid is drawn and snapped
+        // to while the transport is stopped too.
+        let located = transport.pos_samples();
         // Where this block starts in the song. A host that plays without saying where it is gets
         // its input back untouched: a take can neither be captured nor played back in its place
         // without a position.
-        let position = transport.pos_samples().filter(|_| rolling);
+        let position = located.filter(|_| rolling);
         self.shared.playing.store(rolling, Ordering::Relaxed);
         if let Some(position) = position {
             self.shared.play_pos.store(position, Ordering::Relaxed);
         }
-        // Tempo grid, to draw it and snap time-shifted notes to it.
-        if let (Some(bpm), Some(beats), Some(position)) = (transport.tempo, transport.pos_beats(), position) {
-            let seconds = position as f64 / transport.sample_rate as f64;
-            let bar = match (transport.time_sig_numerator, transport.time_sig_denominator) {
-                (Some(numerator), Some(denominator)) if numerator > 0 && denominator > 0 => {
-                    numerator as f64 * 4.0 / denominator as f64
-                }
-                _ => 4.0,
-            };
-            self.shared.set_grid(grid::Tempo {
-                bpm,
-                anchor: beats - seconds * bpm / 60.0,
-                bar,
-            });
+        if let Some(grid) = tempo_grid(
+            transport.tempo,
+            transport.pos_beats(),
+            located,
+            transport.sample_rate,
+            (transport.time_sig_numerator, transport.time_sig_denominator),
+        ) {
+            self.shared.set_grid(grid);
         }
 
         // The take starts with playback once armed. It stops with playback, when it is disarmed,
@@ -311,6 +308,32 @@ impl Plugin for Tessiture {
             ProcessStatus::Normal
         }
     }
+}
+
+/// The host's tempo grid, from what its transport says: the tempo, the position in quarter notes
+/// and the same position in samples. It does not depend on the host playing: a stopped transport
+/// has a tempo and a position as well, and the grid is needed to place notes before playback is
+/// ever started. `None` if the host gives no tempo or no position.
+fn tempo_grid(
+    tempo: Option<f64>,
+    beats: Option<f64>,
+    samples: Option<i64>,
+    sample_rate: f32,
+    signature: (Option<i32>, Option<i32>),
+) -> Option<grid::Tempo> {
+    let (bpm, beats, samples) = (tempo?, beats?, samples?);
+    let seconds = samples as f64 / sample_rate as f64;
+    let bar = match signature {
+        (Some(numerator), Some(denominator)) if numerator > 0 && denominator > 0 => {
+            numerator as f64 * 4.0 / denominator as f64
+        }
+        _ => 4.0,
+    };
+    Some(grid::Tempo {
+        bpm,
+        anchor: beats - seconds * bpm / 60.0,
+        bar,
+    })
 }
 
 impl ClapPlugin for Tessiture {
@@ -380,5 +403,26 @@ mod tests {
         second.shared.drop_take_unless_at(restored.sample_rate * 2.0);
         assert!(second.shared.analysis.lock().is_none());
         assert!(second.shared.playback.lock().ranges.is_empty());
+    }
+
+    /// The grid does not wait for playback: a stopped transport gives it as well, and a host that
+    /// gives no tempo or no position gives none.
+    #[test]
+    fn the_tempo_grid_is_known_while_the_transport_is_stopped() {
+        // Stopped at bar 3 of a song at 120 bpm in 3/4: 6 quarter notes, 3 seconds in.
+        let grid = tempo_grid(Some(120.0), Some(6.0), Some(144_000), 48_000.0, (Some(3), Some(4)));
+        assert_eq!(
+            grid,
+            Some(grid::Tempo {
+                bpm: 120.0,
+                anchor: 0.0,
+                bar: 3.0
+            })
+        );
+        assert_eq!(tempo_grid(None, Some(6.0), Some(144_000), 48_000.0, (None, None)), None);
+        assert_eq!(tempo_grid(Some(120.0), Some(6.0), None, 48_000.0, (None, None)), None);
+        // Without a time signature, four beats to the bar.
+        let plain = tempo_grid(Some(90.0), Some(0.0), Some(0), 44_100.0, (None, Some(0)));
+        assert_eq!(plain.map(|grid| grid.bar), Some(4.0));
     }
 }
