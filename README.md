@@ -339,6 +339,10 @@ corner switches it, and the choice is saved with the plugin state, so with the h
 - One take at a time, 5 minutes at most.
 - Each instance reserves the memory for the take as soon as it is loaded: about 58 MB per channel
   at 48 kHz, so about 115 MB on a stereo track.
+- A take that was cleared stays in memory for **Undo** to bring it back: up to about 58 MB at 48 kHz
+  for five minutes in mono, and three times as much in stereo (its two channels and their mix). It
+  is freed by the next capture, by loading a project or by removing the plugin. Each split or merge
+  kept in the history also holds a copy of the pitch and level curves of the take, which is small.
 - All the instances of a project share one background thread for the analysis and the corrections:
   a correction asked for in one instance waits for the one being computed in another.
 - The keyboard shortcuts need the plugin window to have the focus, and they have only been tried
@@ -455,7 +459,10 @@ Code comments, test messages and commit messages are written in English.
 - **Playback.** The audio thread replaces the input with the corrected take only within the ranges
   of the moved notes, and it never waits for a lock. A correction is computed on the background
   thread, not by the interface: until it is ready, the take is heard as it was before the change,
-  and the toolbar says so when that lasts. Only the last correction asked for is computed.
+  and the toolbar says so when that lasts. The corrections asked for are computed one at a time,
+  each with the edits as they are when its turn comes: during a gesture the steps in between are
+  not all worked out, and a turn that finds nothing changed only puts the take back together from
+  the groups of notes already computed.
 - **Interface.** The window is drawn again while something moves (the playhead, a capture, a
   correction being computed, a gesture), when the take or its state changes, and twice a second
   otherwise, not on every frame.

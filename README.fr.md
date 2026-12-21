@@ -355,6 +355,11 @@ l'hôte.
 - Une seule prise à la fois, de 5 minutes au maximum.
 - Chaque instance réserve la mémoire de la prise dès son chargement : environ 58 Mo par canal à
   48 kHz, soit environ 115 Mo sur une piste stéréo.
+- Une prise effacée reste en mémoire pour qu'**Annuler** puisse la ramener : jusqu'à environ 58 Mo à
+  48 kHz pour cinq minutes en mono, et trois fois plus en stéréo (ses deux canaux et leur mélange).
+  Elle est libérée par la capture suivante, par le chargement d'un projet ou par le retrait du
+  plugin. Chaque découpe ou fusion gardée dans l'historique tient aussi une copie des courbes de
+  hauteur et de niveau de la prise, ce qui est peu.
 - Toutes les instances d'un projet partagent un seul thread d'arrière-plan pour l'analyse et les
   corrections : une correction demandée dans une instance attend celle qui se calcule dans une autre.
 - Les raccourcis clavier demandent que la fenêtre du plugin ait le focus, et ils n'ont été essayés
@@ -476,8 +481,10 @@ anglais.
 - **Lecture.** Le thread audio remplace l'entrée par la prise corrigée uniquement dans les plages
   des notes déplacées, et il n'attend jamais un verrou. Une correction est calculée par le thread
   d'arrière-plan, pas par l'interface : tant qu'elle n'est pas prête, la prise s'entend comme avant
-  la modification, et la barre d'outils le signale quand cela dure. Seule la dernière correction
-  demandée est calculée.
+  la modification, et la barre d'outils le signale quand cela dure. Les corrections demandées
+  sont calculées une à la fois, chacune avec les modifications telles qu'elles sont quand vient son
+  tour : pendant un geste, les étapes intermédiaires ne sont pas toutes calculées, et un tour qui ne
+  trouve rien de changé ne fait que réassembler la prise à partir des groupes de notes déjà calculés.
 - **Interface.** La fenêtre est redessinée tant que quelque chose bouge (le curseur de lecture, une
   capture, une correction en cours de calcul, un geste), quand la prise ou son état change, et deux
   fois par seconde sinon, pas à chaque image.

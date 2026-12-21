@@ -88,7 +88,7 @@ essayée dans un hôte : si une capture s'arrête sans raison, signalez-le.
 - Une nouvelle capture remplace la précédente, avec ses corrections, et ne s'annule pas. Une
   capture de moins d'un dixième de seconde, lancée par erreur, est ignorée : la prise reste.
 - **Effacer** oublie la prise et tout ce qui a été fait dessus. **Annuler** ramène le tout, tant
-  qu'aucune autre prise n'a été capturée depuis.
+  qu'aucune autre prise n'a été capturée depuis. D'ici là, la prise effacée reste en mémoire.
 - La prise est liée à sa position dans le morceau. Si vous déplacez ou modifiez le clip ensuite,
   refaites la capture.
 - Placez Tessiture avant les effets de la piste (réverbération, délai), car il a besoin du son le

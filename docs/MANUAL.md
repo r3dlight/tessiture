@@ -86,7 +86,7 @@ Good to know:
 - A new capture replaces the previous one, along with its corrections, and cannot be undone. A
   capture shorter than a tenth of a second, started by mistake, is ignored: the take stays.
 - **Clear** discards the take and everything done to it. **Undo** brings it all back, as long as
-  no other take was captured since.
+  no other take was captured since. Until then the cleared take stays in memory.
 - The take is tied to its position in the song. If you move or edit the clip afterwards, capture
   again.
 - Put Tessiture before the track's effects (reverb, delay), because it needs the driest possible
