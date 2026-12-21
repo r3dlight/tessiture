@@ -272,7 +272,9 @@ The state also holds what the analysis read in the take: the pitch curve, the le
 of each note. A reopened project therefore gets its notes and its corrections back exactly as they
 were saved, even with a later version of the plugin that would detect the pitch differently. The
 state carries a version number (`VERSION` in `src/persist.rs`); projects saved before it existed
-are analysed again when they are opened, as they always were.
+are analysed again when they are opened, as they always were. So is a project saved by a later
+version of the plugin than the one that opens it: the take, the bounds of its notes and their
+corrections are kept, and saving writes the format of the version at hand.
 
 ### Navigation
 

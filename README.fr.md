@@ -285,6 +285,9 @@ hauteur de chaque note. Un projet rouvert retrouve donc ses notes et ses correct
 comme elles ont été enregistrées, même avec une version ultérieure du plugin qui détecterait la
 hauteur autrement. L'état porte un numéro de version (`VERSION` dans `src/persist.rs`) ; les projets
 enregistrés avant qu'il existe sont analysés de nouveau à l'ouverture, comme ils l'ont toujours été.
+Il en va de même d'un projet enregistré par une version du plugin plus récente que celle qui
+l'ouvre : la prise, les bornes de ses notes et leurs corrections sont gardées, et l'enregistrement
+écrit le format de la version en cours.
 
 ### Navigation
 

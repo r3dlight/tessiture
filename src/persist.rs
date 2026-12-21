@@ -93,8 +93,16 @@ impl SavedTake {
     /// What the analysis had read in the take when it was saved, if the state holds it and it
     /// fits a take of `n_samples` samples. `None` for an older state or a damaged one: the take
     /// is then analysed again.
+    ///
+    /// A state written by a later version of the plugin gives `None` too. What its fields mean is
+    /// not known here, so its reading is not trusted; but turning the state down would lose the
+    /// take for good at the next save of the project, so the take is kept: its audio is analysed
+    /// again, and the bounds of the notes and their corrections are taken over where they still
+    /// fit, as for a state saved before the format was numbered. Saving then writes the format of
+    /// this version.
     pub fn reading(&self, n_samples: usize) -> Option<Reading> {
         if self.version == 0
+            || self.version > VERSION
             || self.notes.len() != self.note_pitches.len()
             || self.notes.len() != self.note_levels.len()
         {
@@ -466,6 +474,35 @@ mod tests {
         assert_eq!(analysed.notes, detected.notes);
         assert_eq!(analysed.pitch.len(), detected.pitch.len());
         assert_eq!(fallback.edits.lock().shifts[2], 1.5);
+    }
+
+    /// A state written by a later version of the plugin is not read as if it were today's: its
+    /// reading is set aside and the take analysed again, with the saved bounds of the notes and
+    /// their corrections. Nothing panics and the take is not lost.
+    #[test]
+    fn a_state_from_a_later_version_is_analysed_again() {
+        let original = Shared::new();
+        original.load_demo();
+        let detected = original.analysis.lock().clone().unwrap();
+        original.set_shift(2, 1.5);
+        let mut later = original.save();
+        later.version = VERSION + 1;
+        // Whatever the later version meant by its curve, it is not taken for today's.
+        let pitch: Vec<f32> = detected.pitch.iter().map(|pitch| pitch + 0.5).collect();
+        later.pitch = encode_bits(&pitch);
+        assert!(later.reading(detected.n_samples).is_none());
+
+        let reloaded = Shared::new();
+        reloaded.restore(&serde_json_like(&later));
+        let restored = reloaded.analysis.lock().clone().expect("the take is kept");
+        assert!(restored
+            .pitch
+            .iter()
+            .zip(&detected.pitch)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert_eq!(restored.notes, detected.notes);
+        assert_eq!(reloaded.edits.lock().shifts[2], 1.5);
+        assert_eq!(reloaded.save().version, VERSION);
     }
 
     /// A demo take saved at the given rate.
