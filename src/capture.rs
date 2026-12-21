@@ -832,11 +832,15 @@ impl Shared {
         }
     }
 
-    /// Goes back to the state before the last change. Returns `false` if there is none.
+    /// Goes back to the state before the last change. Returns `false`, and leaves the history as
+    /// it is, if there is none or if it cannot be put back (see [`can_apply`](Self::can_apply)).
     pub fn undo(&self) -> bool {
         let current = self.current();
         let previous = {
             let mut edits = self.edits.lock();
+            if !edits.undo.last().is_some_and(|previous| self.can_apply(previous)) {
+                return false;
+            }
             let Some(previous) = edits.undo.pop() else {
                 return false;
             };
@@ -847,11 +851,15 @@ impl Shared {
         self.apply(previous)
     }
 
-    /// Does again the change that was last undone. Returns `false` if there is none.
+    /// Does again the change that was last undone. Returns `false`, and leaves the history as it
+    /// is, if there is none or if it cannot be put back.
     pub fn redo(&self) -> bool {
         let current = self.current();
         let next = {
             let mut edits = self.edits.lock();
+            if !edits.redo.last().is_some_and(|next| self.can_apply(next)) {
+                return false;
+            }
             let Some(next) = edits.redo.pop() else {
                 return false;
             };
@@ -862,10 +870,23 @@ impl Shared {
         self.apply(next)
     }
 
+    /// True if the state can be put back: a take recorded at another sample rate than the host
+    /// runs at now cannot, since its positions would not match the transport's. The state stays
+    /// in the history, and can be put back once the host is at the rate of the take again.
+    fn can_apply(&self, state: &Snapshot) -> bool {
+        match (&state.take, self.host_rate()) {
+            (Some(take), Some(rate)) => take.sample_rate == rate,
+            _ => true,
+        }
+    }
+
     /// Puts back a take, its segmentation into notes and the edits that go with them, without
     /// touching the undo history. Returns `false`, and changes nothing, for a take recorded at
     /// another sample rate than the host runs at now.
     fn apply(&self, state: Snapshot) -> bool {
+        if !self.can_apply(&state) {
+            return false;
+        }
         let Snapshot {
             take,
             notes,
@@ -876,11 +897,6 @@ impl Shared {
             timbre,
             breath,
         } = state;
-        if let (Some(take), Some(rate)) = (&take, self.host_rate()) {
-            if take.sample_rate != rate {
-                return false;
-            }
-        }
         let current = self.analysis.lock().clone();
         let same_take = match (&take, &current) {
             (Some(take), Some(current)) => current.same_take(take),
@@ -2448,5 +2464,40 @@ mod tests {
         assert_eq!(buffer.len(), 50);
         shared.analyze_capture();
         assert!(shared.analysis.lock().is_none());
+    }
+
+    /// An undo or a redo that is refused, because the host no longer runs at the rate of the take
+    /// it would bring back, leaves the history as it was: the take comes back once the host is at
+    /// its rate again.
+    #[test]
+    fn a_refused_undo_leaves_the_history_as_it_was() {
+        let shared = Shared::new();
+        shared.load_demo();
+        shared.set_host_rate(48_000.0);
+        shared.push_undo();
+        shared.set_shift(1, 2.0);
+        shared.clear();
+        assert!(shared.analysis.lock().is_none());
+
+        shared.set_host_rate(44_100.0);
+        assert!(!shared.undo());
+        assert!(shared.edits.lock().can_undo() && !shared.edits.lock().can_redo());
+        assert!(shared.analysis.lock().is_none());
+
+        shared.set_host_rate(48_000.0);
+        assert!(shared.undo());
+        assert!(shared.analysis.lock().is_some());
+        assert_eq!(shared.edits.lock().shifts[1], 2.0);
+        assert!(shared.undo());
+        assert_eq!(shared.edits.lock().shifts[1], 0.0);
+
+        // Redoing goes through the same check; here both steps can be done again.
+        assert!(shared.redo() && shared.redo());
+        assert!(shared.analysis.lock().is_none());
+        assert!(shared.undo() && shared.undo());
+        shared.set_host_rate(44_100.0);
+        // The take on screen was recorded at another rate: the host dropped it with its history.
+        assert!(shared.analysis.lock().is_none());
+        assert!(!shared.redo() && !shared.undo());
     }
 }
