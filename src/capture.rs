@@ -609,7 +609,7 @@ impl Shared {
             capture.start_pos(),
         ));
         self.reset_edits(result.notes.len());
-        *self.analysis.lock() = Some(result);
+        self.set_take(Some(result));
         self.analyzing.store(false, Ordering::Release);
     }
 
@@ -716,7 +716,7 @@ impl Shared {
         });
         let notes = result.as_ref().map_or(0, |analysis| analysis.notes.len());
         self.reset_edits(notes);
-        *self.analysis.lock() = result;
+        self.set_take(result);
         // The corrections only hold if the analysis found the same notes.
         if notes > 0 && saved.shifts.len() == notes {
             let mut edits = self.edits.lock();
@@ -778,12 +778,30 @@ impl Shared {
     /// Drops the analysed take if it is not at this sample rate: its positions would no longer
     /// match the transport's.
     pub fn drop_take_unless_at(&self, sample_rate: f32) {
-        let mut analysis = self.analysis.lock();
-        if analysis.as_ref().is_some_and(|a| a.sample_rate != sample_rate) {
-            *analysis = None;
-            drop(analysis);
+        let other = self
+            .analysis
+            .lock()
+            .as_ref()
+            .is_some_and(|take| take.sample_rate != sample_rate);
+        if other {
+            self.set_take(None);
             self.reset_edits(0);
         }
+    }
+
+    /// Replaces the take, and empties what is played back in the same breath: both are changed
+    /// under the lock of the analysis, which a rendering holds as well while it checks that its
+    /// take is still the current one and publishes (see [`render_current`](Self::render_current)).
+    /// A rendering of the take that leaves can therefore not land after this. The lock the audio
+    /// thread tries to take is only held for a swap, and the old buffer is freed outside both.
+    fn set_take(&self, take: Option<Arc<Analysis>>) {
+        let mut emptied = Playback::default();
+        {
+            let mut analysis = self.analysis.lock();
+            *analysis = take;
+            std::mem::swap(&mut *self.playback.lock(), &mut emptied);
+        }
+        drop(emptied);
     }
 
     /// Starts again from a take with no note moved.
@@ -905,22 +923,24 @@ impl Shared {
         };
         let same_notes = same_take && current.as_ref().is_none_or(|current| current.notes == notes);
         if !same_notes {
-            *self.analysis.lock() = take.map(|take| {
+            let next = take.map(|take| {
                 if take.notes == notes {
                     take
                 } else {
                     Arc::new(take.with_notes(notes))
                 }
             });
+            if same_take {
+                // The same take cut into other notes: what is played back stays until the next
+                // rendering replaces it.
+                *self.analysis.lock() = next;
+            } else {
+                // What was rendered belongs to another take.
+                self.set_take(next);
+                self.stop_audition();
+            }
             // The note indices changed: the groups already rendered no longer apply.
             self.forget_rendered();
-        }
-        if !same_take {
-            // What was rendered belongs to another take. Freed here, outside the lock the audio
-            // thread tries to take.
-            let previous = std::mem::take(&mut *self.playback.lock());
-            drop(previous);
-            self.stop_audition();
         }
         let mut edits = self.edits.lock();
         edits.shifts = shifts;
@@ -1196,14 +1216,20 @@ impl Shared {
             start_pos: analysis.start_pos,
         };
 
-        // A new take may have arrived meanwhile: its rendering starts from scratch.
-        let still_current = self
-            .analysis
-            .lock()
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &analysis));
-        if still_current {
-            std::mem::swap(&mut *self.playback.lock(), &mut next);
+        // A new take may have arrived meanwhile: its rendering starts from scratch. The check and
+        // the publication are one step under the lock of the analysis, as the replacement of the
+        // take and the emptying of the playback are in [`set_take`](Self::set_take): a take that
+        // left cannot get its rendering published after its playback was emptied. Nothing is
+        // computed or freed under these locks, and the audio thread only tries the second one.
+        let published = {
+            let current = self.analysis.lock();
+            let still_current = current.as_ref().is_some_and(|current| Arc::ptr_eq(current, &analysis));
+            if still_current {
+                std::mem::swap(&mut *self.playback.lock(), &mut next);
+            }
+            still_current
+        };
+        if published {
             let mut kept = Rendered {
                 take: Some(analysis),
                 groups,
@@ -2499,5 +2525,49 @@ mod tests {
         // The take on screen was recorded at another rate: the host dropped it with its history.
         assert!(shared.analysis.lock().is_none());
         assert!(!shared.redo() && !shared.undo());
+    }
+
+    /// What is played back always belongs to the take on screen: a rendering that ends just as
+    /// the take is cleared must not publish its result after the playback was emptied, where it
+    /// would go on being heard with no take to show for it. The window is a few instructions
+    /// wide, so this hardly ever caught the fault it is about; it does show that clearing,
+    /// undoing and rendering at once neither block one another nor leave anything behind.
+    #[test]
+    fn a_rendering_never_outlives_its_take() {
+        let shared = Arc::new(Shared::new());
+        shared.load_demo();
+        shared.set_shift(1, 2.0);
+        shared.render();
+        assert!(!shared.playback.lock().ranges.is_empty());
+        let stop = Arc::new(AtomicBool::new(false));
+        let renderer = {
+            let (shared, stop) = (shared.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    shared.render();
+                }
+            })
+        };
+        let mut stale = 0;
+        for round in 0..150 {
+            // Once the take has been rendered, the renderings that follow reuse its groups and
+            // publish one after the other: the take is cleared in the middle of them.
+            while shared.playback.lock().ranges.is_empty() {
+                std::thread::yield_now();
+            }
+            for _ in 0..(round % 97) * 40 {
+                std::hint::spin_loop();
+            }
+            shared.clear();
+            // Long enough for a rendering that was about to publish to have done so.
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            if !shared.playback.lock().ranges.is_empty() {
+                stale += 1;
+            }
+            assert!(shared.undo());
+        }
+        stop.store(true, Ordering::Relaxed);
+        renderer.join().unwrap();
+        assert_eq!(stale, 0, "a rendering was published for a take that was gone");
     }
 }
