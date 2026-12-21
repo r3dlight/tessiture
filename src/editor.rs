@@ -508,6 +508,15 @@ impl State {
         self.audition(index);
     }
 
+    /// Lets go of the note being dragged, if any, when the gesture cannot go on: the take was
+    /// replaced, a capture started, or the note is no longer there. The undo step taken when the
+    /// gesture started is given back if nothing was moved, as it is when the button is released.
+    fn let_go(&mut self) {
+        if self.drag.take().is_some() {
+            self.shared.discard_unchanged_undo();
+        }
+    }
+
     fn stop_listening(&mut self) {
         if self.listening {
             self.shared.stop_audition();
@@ -1478,7 +1487,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         let take = analysis.as_ref().unwrap();
         state.view = View::fit(take, &state.shifts(take));
         state.selected = None;
-        state.drag = None;
+        state.let_go();
         state.stop_listening();
         state.cursor = 0.0;
         // TESSITURE_DEMO=listen plays the take from the plugin at once, a little way in.
@@ -1496,7 +1505,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
     let capturing = state.shared.capturing.load(Ordering::Acquire);
     if capturing {
         state.captured = true;
-        state.drag = None;
+        state.let_go();
         let capture = state.shared.capture.lock().clone();
         state.live.update(&capture);
         draw_live(&painter, rect, area, &state.live, capture.sample_rate, state.text);
@@ -1531,7 +1540,7 @@ fn piano_roll(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option
         state.view.clamp(duration);
     } else {
         state.view = View::DEFAULT;
-        state.drag = None;
+        state.let_go();
     }
     let view = state.view;
     let no_hover = no_hover();
@@ -1804,7 +1813,7 @@ fn edit_notes(
         .as_ref()
         .is_some_and(|drag| drag.note >= analysis.notes.len().min(shifts.len()))
     {
-        state.drag = None;
+        state.let_go();
     }
     if let Some(drag) = &mut state.drag {
         let note = &analysis.notes[drag.note];
@@ -3040,6 +3049,37 @@ mod tests {
         assert!(rig.state.drag.is_none());
         rig.button(from - vec2(0.0, 80.0), false);
         rig.frame(Vec::new());
+    }
+
+    /// A gesture that is let go with the note back where it started leaves no step to undo
+    /// behind.
+    #[test]
+    fn a_gesture_let_go_with_nothing_moved_leaves_no_undo_step() {
+        let mut rig = Rig::new(|_| {});
+        let shared = rig.state.shared.clone();
+        let from = rig.note(1);
+        // A first gesture puts the note on the scale, where the pointer finds it again.
+        rig.drag(from, from - vec2(0.0, 60.0));
+        rig.frame(vec![egui::Event::PointerMoved(from)]);
+        rig.button(from, false);
+        rig.frame(Vec::new());
+        let snapped = shared.edits.lock().shifts[1];
+        assert!(snapped != 0.0 && rig.state.drag.is_none());
+        // Up, and back down to where the note was, the button still held.
+        rig.drag(from, from - vec2(0.0, 60.0));
+        assert!(shared.edits.lock().shifts[1] > 0.5);
+        rig.frame(vec![egui::Event::PointerMoved(from)]);
+        assert!(rig.state.drag.is_some());
+        assert_eq!(shared.edits.lock().shifts[1], snapped);
+        // A capture starts while the button is still down.
+        shared.capturing.store(true, Ordering::Release);
+        rig.frame(Vec::new());
+        assert!(rig.state.drag.is_none());
+        shared.capturing.store(false, Ordering::Release);
+        // The only step left to undo is the first gesture.
+        assert!(shared.undo());
+        assert_eq!(shared.edits.lock().shifts[1], 0.0, "an empty undo step was left");
+        assert!(!shared.edits.lock().can_undo());
     }
 
     /// The keyboard: the arrows select a note and move it along the scale, Delete puts it back,
