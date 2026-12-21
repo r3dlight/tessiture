@@ -344,8 +344,11 @@ corner switches it, and the choice is saved with the plugin state, so with the h
 - The keyboard shortcuts need the plugin window to have the focus, and they have only been tried
   outside a host: whether the host keeps Space or Ctrl + Z for itself depends on the host.
 - A take is one linear passage. When the transport jumps during the capture (a loop, a click in the
-  timeline), the take ends there and is analysed as it is; capture again with the loop switched off
-  to get more.
+  timeline), the take ends there and is analysed as it is, and the top bar says so; capture again
+  with the loop switched off to get more. A capture cut that way before it lasts a tenth of a second
+  is ignored like any capture that short, and the top bar says that too. A move of the transport
+  counts as a jump from two blocks or 20 ms on (`JUMP_SECONDS` in `src/capture.rs`), so that a host
+  whose position is a little off does not end the take. This has not been tried in a host yet.
 - A host that plays without telling the plugin where it is in the song gets its input back
   untouched: nothing can be captured or played back in its place without a position.
 - Only Linux has been tried. nih-plug also supports Windows and macOS, but nothing has been tested

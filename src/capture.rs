@@ -6,7 +6,7 @@ use crate::persist::{self, SavedTake};
 use crate::scale::Scale;
 use crate::shift::{self, NoteEdit, Segment, MAX_TIME_SHIFT, MAX_TONE, MAX_TOTAL_SHIFT};
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// A capture shorter than this is not a take.
@@ -134,7 +134,12 @@ pub struct Recorder {
     active: bool,
     /// Transport position the next block must start at for playback to have been linear.
     expected: i64,
+    /// The take that ended last was cut by a jump of the transport.
+    jumped: bool,
 }
+
+/// Shortest move of the transport, in seconds, that counts as a jump; see [`Recorder::slack`].
+pub const JUMP_SECONDS: f32 = 0.020;
 
 impl Recorder {
     /// True while a take is being captured.
@@ -142,9 +147,16 @@ impl Recorder {
         self.active
     }
 
+    /// True if the take that ended last was cut by a jump of the transport rather than ended by
+    /// the user, the host or a full buffer.
+    pub fn jumped(&self) -> bool {
+        self.jumped
+    }
+
     /// Forgets the take in progress, if any.
     pub fn reset(&mut self) {
         self.active = false;
+        self.jumped = false;
     }
 
     /// Handles one block. `position` is where the block starts in the song, or `None` while the
@@ -160,17 +172,21 @@ impl Recorder {
         right: &[f32],
     ) -> bool {
         let Some(position) = position.filter(|_| armed) else {
+            self.jumped = false;
             return std::mem::take(&mut self.active);
         };
         if !self.active {
             capture.restart(position);
             self.active = true;
-        } else if (position - self.expected).abs() > Self::slack(left.len()) {
+            self.jumped = false;
+        } else if position.saturating_sub(self.expected).saturating_abs() > Self::slack(left.len(), capture.sample_rate)
+        {
             // The transport jumped: the take ends just before the jump.
             self.active = false;
+            self.jumped = true;
             return true;
         }
-        self.expected = position + left.len() as i64;
+        self.expected = position.saturating_add(left.len() as i64);
         for (&left, &right) in left.iter().zip(right) {
             if !capture.push_stereo(left, right) {
                 self.active = false;
@@ -180,10 +196,22 @@ impl Recorder {
         false
     }
 
-    /// How far from the expected position a block may start without being a jump: hosts that
-    /// derive the position from seconds or beats round it, and a loop is never this short.
-    fn slack(block: usize) -> i64 {
-        block.max(64) as i64
+    /// How far from the expected position a block may start without being a jump: two blocks, and
+    /// [`JUMP_SECONDS`] at least.
+    ///
+    /// Playback that is linear must never be taken for a jump, since that ends the take. What a
+    /// host can be off by without having jumped is small: a sample, when it derives the position
+    /// from seconds or beats and rounds it; a whole block, when it gives the position of the end
+    /// of the block, or the same position to the pieces it cut one of its own blocks into. Two
+    /// blocks cover that with room to spare, and the floor covers hosts that work in blocks of a
+    /// few samples. A loop or a click in the timeline, on the other hand, moves the transport by
+    /// a passage of music, far more than either. A move that stays under the tolerance leaves the
+    /// take out of place by that much at most.
+    ///
+    /// This has only been tried on positions made up for the tests, not in a host.
+    fn slack(block: usize, sample_rate: f32) -> i64 {
+        let floor = (JUMP_SECONDS * sample_rate) as i64;
+        (2 * block as i64).max(floor)
     }
 }
 
@@ -485,6 +513,30 @@ impl AuditionPlayer {
     }
 }
 
+/// What the interface has to say about the last capture, when it did not simply give a take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Notice {
+    None = 0,
+    /// Shorter than [`MIN_TAKE_SECONDS`]: ignored, the take that was there stays.
+    TooShort = 1,
+    /// Cut by a jump of the transport before it was long enough to be a take: ignored as well.
+    JumpTooShort = 2,
+    /// Ended by a jump of the transport, and analysed as far as it went.
+    Jump = 3,
+}
+
+impl Notice {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::TooShort,
+            2 => Self::JumpTooShort,
+            3 => Self::Jump,
+            _ => Self::None,
+        }
+    }
+}
+
 /// The groups of notes rendered last, kept so that only what changed is computed again.
 #[derive(Default)]
 struct Rendered {
@@ -531,6 +583,12 @@ pub struct Shared {
     pub listen_pos: AtomicI64,
     /// The audio thread only accesses it through `try_lock`.
     pub audition: Mutex<Audition>,
+    /// Set by the audio thread when the capture that just ended was cut by a jump of the
+    /// transport; read by the analysis of that capture.
+    pub jumped: AtomicBool,
+    /// What there is to say about the last capture, as a [`Notice`]; see
+    /// [`notice`](Self::notice).
+    notice: AtomicU8,
     /// Sample rate the host runs at, as `f32` bits; zero until the host has said.
     host_rate: AtomicU32,
     /// Number of the last restore asked for, and the lock that makes restores run one at a time:
@@ -568,6 +626,8 @@ impl Shared {
             audition_wanted: Mutex::new(None),
             listen_pos: AtomicI64::new(-1),
             audition: Mutex::new(Audition::default()),
+            jumped: AtomicBool::new(false),
+            notice: AtomicU8::new(Notice::None as u8),
             host_rate: AtomicU32::new(0f32.to_bits()),
             restores: AtomicU64::new(0),
             restoring: Mutex::new(()),
@@ -593,16 +653,31 @@ impl Shared {
         })
     }
 
+    /// What there is to say about the last capture.
+    pub fn notice(&self) -> Notice {
+        Notice::from_u8(self.notice.load(Ordering::Relaxed))
+    }
+
+    /// Replaces what there is to say about the last capture. Wait-free: the audio thread takes
+    /// the notice down when a new capture starts.
+    pub fn set_notice(&self, notice: Notice) {
+        self.notice.store(notice as u8, Ordering::Relaxed);
+    }
+
     /// Analyses the current take and publishes the result. Call it off the audio thread.
     pub fn analyze_capture(&self) {
         let capture = self.capture.lock().clone();
         let channels = capture.snapshot();
-        // Too short to hold a note: a capture started and stopped by mistake. The take that was
-        // there, if any, stays as it is.
+        let jumped = self.jumped.swap(false, Ordering::AcqRel);
+        // Too short to hold a note: a capture started and stopped by mistake, or cut by a jump of
+        // the transport as soon as it started. The take that was there, if any, stays as it is,
+        // and the interface says why nothing came of the capture.
         if channels[0].len() as f32 <= MIN_TAKE_SECONDS * capture.sample_rate {
+            self.set_notice(if jumped { Notice::JumpTooShort } else { Notice::TooShort });
             self.analyzing.store(false, Ordering::Release);
             return;
         }
+        self.set_notice(if jumped { Notice::Jump } else { Notice::None });
         let result = Arc::new(crate::analysis::analyze_channels(
             channels,
             capture.sample_rate,
@@ -1792,6 +1867,14 @@ mod tests {
         assert_eq!(record(&mut recorder, &capture, true, &blocks), 0);
         assert!(recorder.is_active());
         assert_eq!((capture.start_pos(), capture.len()), (9_000, 4 * 256));
+        // So are positions a whole block off: a host that gives the same position to two pieces
+        // of one of its blocks, or that catches up afterwards.
+        let blocks = [Some(9_768), Some(10_280), Some(10_536 + 256), Some(11_048 - 256)];
+        assert_eq!(record(&mut recorder, &capture, true, &blocks), 0);
+        assert!(recorder.is_active() && !recorder.jumped());
+        assert_eq!(capture.len(), 8 * 256);
+        capture.restart(9_000);
+        (0..4 * 256).for_each(|_| assert!(capture.push(0.25)));
         // The host stops: the take ends, once.
         assert_eq!(record(&mut recorder, &capture, true, &[None, None]), 1);
         assert!(!recorder.is_active());
@@ -1817,6 +1900,75 @@ mod tests {
             assert_eq!(record(&mut recorder, &capture, false, &blocks[3..]), 0);
             assert_eq!((capture.start_pos(), capture.len()), (9_000, 2 * 256), "{jump}");
         }
+    }
+
+    /// The tolerance is in time as well as in blocks: with blocks of a few samples, a host that
+    /// is a few milliseconds off has not jumped, and one that moves by a passage has.
+    #[test]
+    fn small_blocks_do_not_make_jitter_a_jump() {
+        let capture = CaptureBuffer::new(48_000.0, 1.0);
+        let mut recorder = Recorder::default();
+        let block = [0.25f32; 16];
+        let mut at = |position: i64| recorder.block(&capture, true, Some(position), &block, &block);
+        assert!(!at(1_000));
+        // 16 samples were expected to have gone by; 900 more is under 20 ms at 48 kHz.
+        assert!(!at(1_016 + 900));
+        assert!(!at(1_932 - 900));
+        // A quarter of a second back is a loop.
+        assert!(at(1_048 - 12_000));
+        assert!(recorder.jumped() && !recorder.is_active());
+    }
+
+    /// A capture cut by a jump before it is long enough to be a take leaves the take that was
+    /// there untouched, as any capture that short does, and the interface is told why; a longer
+    /// one is analysed and the interface told that it ended at a jump. A new capture that goes
+    /// well takes the notice down.
+    #[test]
+    fn a_capture_cut_short_by_a_jump_says_so_and_keeps_the_take() {
+        let shared = Shared::new();
+        shared.load_demo();
+        let kept = shared.analysis.lock().clone().unwrap();
+        shared.set_shift(1, 2.0);
+        assert_eq!(shared.notice(), Notice::None);
+
+        let rate = 48_000.0;
+        let capture = Arc::new(CaptureBuffer::new(rate, 2.0));
+        *shared.capture.lock() = capture.clone();
+        let mut recorder = Recorder::default();
+        let block = [0.25f32; 256];
+        // What `process()` does when a take ends.
+        let mut play = |positions: &[Option<i64>]| {
+            for &position in positions {
+                if recorder.block(&capture, true, position, &block, &block) {
+                    shared.jumped.store(recorder.jumped(), Ordering::Release);
+                    shared.analyze_capture();
+                }
+            }
+        };
+        // Two blocks, then the loop comes round.
+        play(&[Some(96_000), Some(96_256), Some(0)]);
+        assert_eq!(shared.notice(), Notice::JumpTooShort);
+        assert!(Arc::ptr_eq(&kept, shared.analysis.lock().as_ref().unwrap()));
+        assert_eq!(shared.edits.lock().shifts[1], 2.0);
+
+        // Stopped by hand just as soon: too short as well, without a jump.
+        play(&[Some(0), Some(256), None]);
+        assert_eq!(shared.notice(), Notice::TooShort);
+        assert!(Arc::ptr_eq(&kept, shared.analysis.lock().as_ref().unwrap()));
+
+        // Long enough when the jump comes: the take is what was captured before it.
+        let linear: Vec<Option<i64>> = (0..40).map(|block| Some(block * 256)).collect();
+        play(&linear);
+        play(&[Some(500_000)]);
+        assert_eq!(shared.notice(), Notice::Jump);
+        let taken = shared.analysis.lock().clone().unwrap();
+        assert!(!taken.same_take(&kept));
+        assert_eq!(taken.n_samples, 40 * 256);
+
+        // A capture that ends with playback has nothing to say.
+        play(&linear);
+        play(&[None]);
+        assert_eq!(shared.notice(), Notice::None);
     }
 
     /// A full buffer ends the take as well.

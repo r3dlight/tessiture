@@ -272,8 +272,13 @@ and the notes appear.</li>
 </ol>
 <p>The take also ends by itself if the host&#39;s playhead jumps while it is
 being captured, at the end of a loop for instance: a take is one passage
-played straight through. Switch the loop off, or capture again, to get a
-longer one.</p>
+played straight through. The top bar then says &quot;Take ended at a
+transport jump&quot; for a few seconds. Switch the loop off, or capture
+again, to get a longer one. If the jump comes before the capture has
+lasted a tenth of a second, nothing is kept of it, the take you had
+stays, and the top bar says &quot;Transport jump: capture too short,
+ignored&quot;. This detection has not been tried in a host yet: if a capture
+ends for no reason, please report it.</p>
 <p>Good to know:</p>
 <ul>
 <li>A take lasts five minutes at most.</li>

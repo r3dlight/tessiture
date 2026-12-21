@@ -75,8 +75,12 @@ pendant la lecture.
 3. Arrêtez la lecture, ou cliquez sur **Arrêter**. L'analyse démarre et les notes s'affichent.
 
 La prise s'arrête aussi d'elle-même si la tête de lecture de l'hôte saute pendant la capture, à la
-fin d'une boucle par exemple : une prise est un passage joué d'une traite. Désactivez la boucle, ou
-refaites la capture, pour en avoir une plus longue.
+fin d'une boucle par exemple : une prise est un passage joué d'une traite. La barre du haut affiche
+alors « Prise arrêtée par un saut du transport » pendant quelques secondes. Désactivez la boucle, ou
+refaites la capture, pour en avoir une plus longue. Si le saut arrive avant que la capture ait duré
+un dixième de seconde, rien n'en est gardé, la prise que vous aviez reste, et la barre du haut
+affiche « Saut du transport : capture trop courte, ignorée ». Cette détection n'a pas encore été
+essayée dans un hôte : si une capture s'arrête sans raison, signalez-le.
 
 À savoir :
 

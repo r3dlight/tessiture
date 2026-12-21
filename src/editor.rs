@@ -1,7 +1,7 @@
 //! Interface: toolbar, piano roll of the analysed take, overview and help bar.
 
 use crate::analysis::{Analysis, Note};
-use crate::capture::{CaptureBuffer, Shared};
+use crate::capture::{CaptureBuffer, Notice, Shared};
 use crate::grid::Tempo;
 use crate::i18n::{Lang, Strings};
 use crate::scale::{Scale, ScaleKind};
@@ -234,6 +234,8 @@ struct State {
     /// has lasted long enough to be noticed.
     computing_since: Option<f64>,
     computing: bool,
+    /// What is being said about the last capture, and since when; see [`NOTICE_SECONDS`].
+    notice: Option<(Notice, f64)>,
     /// The time map last built, with the analysis and the edits it was built for.
     map: Option<(Arc<Analysis>, Vec<NoteEdit>, Arc<TimeMap>)>,
     /// What was on screen when the interface last asked to be drawn, and when; see [`repaint`].
@@ -242,6 +244,10 @@ struct State {
     /// Something changed that must be drawn, whatever the rest says.
     redraw: std::sync::atomic::AtomicBool,
 }
+
+/// How long the top bar says what came of a capture that was cut by a jump of the transport or
+/// too short to be a take, before it goes back to the state of the take.
+const NOTICE_SECONDS: f64 = 8.0;
 
 /// A rendering that takes less than this is not announced: the words would only flash by.
 const COMPUTING_NOTICE_SECONDS: f64 = 0.15;
@@ -304,6 +310,7 @@ impl State {
             seeking: None,
             computing_since: None,
             computing: false,
+            notice: None,
             map: None,
             shown: None,
             drawn_at: f64::NEG_INFINITY,
@@ -616,6 +623,7 @@ struct Shown {
     capturing: bool,
     analyzing: bool,
     computing: bool,
+    notice: bool,
     playing: bool,
     cursor: u32,
     grid: Option<Tempo>,
@@ -641,6 +649,7 @@ fn repaint(context: &egui::Context, state: &mut State) {
         capturing: shared.capturing.load(Ordering::Acquire),
         analyzing: shared.analyzing.load(Ordering::Acquire),
         computing: state.computing_since.is_some(),
+        notice: state.notice.is_some(),
         playing: shared.playing.load(Ordering::Relaxed),
         cursor: state.cursor.to_bits(),
         grid: shared.grid(),
@@ -984,6 +993,7 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
         let tip = if armed { text.stop_tip } else { text.capture_tip };
         if capture_button(ui, text, armed, capturing).on_hover_text(tip).clicked() {
             shared.armed.store(!armed, Ordering::Release);
+            shared.set_notice(Notice::None);
         }
 
         let has_take = analysis.is_some() || !shared.capture.lock().is_empty();
@@ -1056,6 +1066,19 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
             .computing_since
             .is_some_and(|since| now - since >= COMPUTING_NOTICE_SECONDS);
 
+        // What came of the last capture, when it was not simply a take: said for a while from
+        // the moment it is seen, then taken down.
+        let noticed = shared.notice();
+        state.notice = match (noticed, state.notice) {
+            (Notice::None, _) => None,
+            (_, Some((seen, since))) if seen == noticed => Some((seen, since)),
+            _ => Some((noticed, now)),
+        };
+        if state.notice.is_some_and(|(_, since)| now - since >= NOTICE_SECONDS) {
+            shared.set_notice(Notice::None);
+            state.notice = None;
+        }
+
         ui.add_space(8.0);
         // What is said in fewer words when the window is too narrow for the whole of it.
         let mut shorter: Vec<String> = Vec::new();
@@ -1071,6 +1094,14 @@ fn toolbar(ui: &mut egui::Ui, rect: Rect, state: &mut State, analysis: Option<&A
         } else if state.computing {
             shorter = vec![text.computing_short.to_owned()];
             (text.computing.to_owned(), TEXT)
+        } else if let Some((notice, _)) = state.notice {
+            let (full, short) = match notice {
+                Notice::JumpTooShort => (text.notice_jump_too_short, text.notice_jump_too_short_short),
+                Notice::Jump => (text.notice_jump, text.notice_jump_short),
+                _ => (text.notice_too_short, text.notice_too_short_short),
+            };
+            shorter = vec![short.to_owned()];
+            (full.to_owned(), TEXT)
         } else if let Some(analysis) = analysis {
             let notes = (text.notes_detected)(analysis.notes.len());
             let short = (text.notes_short)(analysis.notes.len());
@@ -3219,5 +3250,31 @@ mod tests {
         rig.frame(Vec::new());
         assert_ne!(rig.cursor, egui::CursorIcon::ResizeNwSe);
         assert_ne!(rig.state.hint, Some(rig.state.text.resize_hint));
+    }
+
+    /// What came of a capture that was cut by a jump of the transport is said in the top bar as
+    /// soon as it is known, for a while, and then taken down.
+    #[test]
+    fn a_capture_cut_by_a_jump_is_announced_for_a_while() {
+        let mut rig = Rig::new(|_| {});
+        let shared = rig.state.shared.clone();
+        for _ in 0..40 {
+            rig.frame(Vec::new());
+        }
+        assert!(rig.state.notice.is_none());
+        shared.set_notice(Notice::JumpTooShort);
+        rig.frame(Vec::new());
+        assert!(rig.redrawn, "the notice is not shown");
+        assert_eq!(rig.state.notice.map(|(notice, _)| notice), Some(Notice::JumpTooShort));
+        // Still there a few seconds later, gone after that.
+        for _ in 0..(60.0 * (NOTICE_SECONDS - 1.0)) as usize {
+            rig.frame(Vec::new());
+        }
+        assert_eq!(shared.notice(), Notice::JumpTooShort);
+        for _ in 0..90 {
+            rig.frame(Vec::new());
+        }
+        assert!(rig.state.notice.is_none());
+        assert_eq!(shared.notice(), Notice::None);
     }
 }

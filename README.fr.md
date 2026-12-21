@@ -360,8 +360,12 @@ l'hôte.
 - Les raccourcis clavier demandent que la fenêtre du plugin ait le focus, et ils n'ont été essayés
   que hors d'un hôte : que l'hôte garde Espace ou Ctrl + Z pour lui dépend de l'hôte.
 - Une prise est un passage d'un seul tenant. Quand le transport saute pendant la capture (une
-  boucle, un clic dans la timeline), la prise s'arrête là et est analysée telle quelle ; refaites la
-  capture sans la boucle pour en avoir davantage.
+  boucle, un clic dans la timeline), la prise s'arrête là et est analysée telle quelle, et la barre
+  du haut le dit ; refaites la capture sans la boucle pour en avoir davantage. Une capture coupée
+  ainsi avant d'avoir duré un dixième de seconde est ignorée comme toute capture aussi courte, et la
+  barre du haut le dit aussi. Un déplacement du transport compte comme un saut à partir de deux
+  blocs ou de 20 ms (`JUMP_SECONDS` dans `src/capture.rs`), pour qu'un hôte dont la position est un
+  peu décalée n'arrête pas la prise. Cela n'a pas encore été essayé dans un hôte.
 - Un hôte qui joue sans dire au plugin où il en est dans le morceau retrouve son entrée intacte :
   sans position, rien ne peut être capturé ni rejoué à sa place.
 - Seul Linux a été essayé. nih-plug gère aussi Windows et macOS, mais rien n'a été testé.

@@ -266,8 +266,11 @@ impl Plugin for Tessiture {
         };
         if self.recorder.is_active() && !was_capturing {
             self.shared.capturing.store(true, Ordering::Release);
+            // What was said about the capture before this one no longer holds.
+            self.shared.set_notice(capture::Notice::None);
         }
         if ended {
+            self.shared.jumped.store(self.recorder.jumped(), Ordering::Release);
             self.shared.armed.store(false, Ordering::Release);
             self.shared.analyzing.store(true, Ordering::Release);
             self.shared.capturing.store(false, Ordering::Release);

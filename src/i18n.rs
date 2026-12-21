@@ -134,6 +134,14 @@ pub struct Strings {
     /// The states above in one word, for when the toolbar is short of room.
     pub armed_short: &'static str,
     pub computing_short: &'static str,
+    /// What came of the last capture when it was cut by a jump of the transport or too short to
+    /// be a take, in full and in a few words.
+    pub notice_too_short: &'static str,
+    pub notice_too_short_short: &'static str,
+    pub notice_jump_too_short: &'static str,
+    pub notice_jump_too_short_short: &'static str,
+    pub notice_jump: &'static str,
+    pub notice_jump_short: &'static str,
     pub no_take_detail: &'static str,
     /// Number of detected notes, with the right plural.
     pub notes_detected: fn(usize) -> String,
@@ -242,6 +250,12 @@ static FR: Strings = Strings {
     no_take: "Aucune prise",
     armed_short: "Prêt",
     computing_short: "Calcul…",
+    notice_too_short: "Capture trop courte : ignorée",
+    notice_too_short_short: "Trop courte",
+    notice_jump_too_short: "Saut du transport : capture trop courte, ignorée",
+    notice_jump_too_short_short: "Saut : ignorée",
+    notice_jump: "Prise arrêtée par un saut du transport",
+    notice_jump_short: "Arrêtée par un saut",
     no_take_detail: "Cliquez sur Capturer, puis lancez la lecture sur le passage à analyser.",
     notes_detected: |n| {
         let plural = if n > 1 { "s" } else { "" };
@@ -351,6 +365,12 @@ static EN: Strings = Strings {
     no_take: "No take",
     armed_short: "Ready",
     computing_short: "Computing…",
+    notice_too_short: "Capture too short: ignored",
+    notice_too_short_short: "Too short",
+    notice_jump_too_short: "Transport jump: capture too short, ignored",
+    notice_jump_too_short_short: "Jump: ignored",
+    notice_jump: "Take ended at a transport jump",
+    notice_jump_short: "Ended at a jump",
     no_take_detail: "Click Capture, then play the passage you want to analyse.",
     notes_detected: |n| {
         let plural = if n == 1 { "" } else { "s" };

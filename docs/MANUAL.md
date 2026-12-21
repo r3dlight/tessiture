@@ -74,8 +74,11 @@ during playback.
 3. Stop playback, or click **Stop**. The analysis starts and the notes appear.
 
 The take also ends by itself if the host's playhead jumps while it is being captured, at the end of
-a loop for instance: a take is one passage played straight through. Switch the loop off, or capture
-again, to get a longer one.
+a loop for instance: a take is one passage played straight through. The top bar then says "Take
+ended at a transport jump" for a few seconds. Switch the loop off, or capture again, to get a
+longer one. If the jump comes before the capture has lasted a tenth of a second, nothing is kept
+of it, the take you had stays, and the top bar says "Transport jump: capture too short, ignored".
+This detection has not been tried in a host yet: if a capture ends for no reason, please report it.
 
 Good to know:
 
