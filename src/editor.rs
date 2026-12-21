@@ -772,6 +772,16 @@ fn frame(ui: &mut egui::Ui, state: &mut State) {
     grip(ui, corner, resizing);
 }
 
+/// True while a value is being typed in: the widget that has the keyboard is a text field, or a
+/// number being edited as text. A button or a slider that merely has the focus, after Tab was
+/// pressed for instance, does not take the keys of the shortcuts away. A key the shortcuts use is
+/// consumed by them: Space does not also press the button that has the focus.
+fn typing(context: &egui::Context) -> bool {
+    context
+        .memory(|memory| memory.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(context, id).is_some())
+}
+
 /// Keyboard shortcuts, while the plugin window has the keyboard and no field is being typed in:
 /// Ctrl + Z undoes and Ctrl + Shift + Z (or Ctrl + Y) redoes; Space plays the take from the
 /// plugin or stops it; Left and Right select the previous or the next note; Up and Down move the
@@ -779,7 +789,7 @@ fn frame(ui: &mut egui::Ui, state: &mut State) {
 /// Backspace puts it back as it was sung.
 fn shortcuts(ui: &egui::Ui, state: &mut State, analysis: Option<&Arc<Analysis>>) {
     use egui::{Key, Modifiers};
-    let typing = ui.memory(|memory| memory.focused().is_some());
+    let typing = typing(ui.ctx());
     // A gesture in progress keeps the notes to itself.
     let busy = state.drag.is_some() || state.shaping || state.shared.capturing.load(Ordering::Acquire);
     if typing || busy {
@@ -3276,5 +3286,38 @@ mod tests {
         }
         assert!(rig.state.notice.is_none());
         assert_eq!(shared.notice(), Notice::None);
+    }
+
+    /// A widget that merely has the focus, as after Tab, does not cut the shortcuts off; a value
+    /// being typed in does, since its keys are its own.
+    #[test]
+    fn the_shortcuts_only_stop_while_a_value_is_typed_in() {
+        use egui::{Key, Modifiers};
+        let mut rig = Rig::new(|_| {});
+        let shared = rig.state.shared.clone();
+        let (mut plain, mut text) = (0, 0);
+        for _ in 0..60 {
+            rig.key(Key::Tab, Modifiers::NONE);
+            rig.frame(Vec::new());
+            if rig.context.memory(|memory| memory.focused()).is_none() {
+                continue;
+            }
+            shared.push_undo();
+            shared.set_shift(0, 2.0);
+            rig.key(Key::Z, Modifiers::COMMAND);
+            let undone = shared.edits.lock().shifts[0] == 0.0;
+            if typing(&rig.context) {
+                text += 1;
+                assert!(!undone, "Ctrl + Z was taken from a value being typed in");
+                assert!(shared.undo());
+            } else {
+                plain += 1;
+                assert!(undone, "a widget with the focus cut the shortcuts off");
+            }
+        }
+        assert!(
+            plain > 0 && text > 0,
+            "{plain} plain widgets and {text} text fields had the focus"
+        );
     }
 }
