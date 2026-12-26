@@ -83,10 +83,11 @@ retours sont bienvenus.
 **Systèmes d'exploitation**
 
 - **Linux x86-64** est le seul système testé. Il faut X11 ou XWayland.
-- **Windows et macOS** sont pris en charge par la bibliothèque sur laquelle le plugin est construit
-  (nih-plug), et le code n'a rien de spécifique à Linux, mais il n'y a jamais été compilé ni lancé.
-  Il faut le compiler sur chaque système. Sur macOS, il faut aussi signer le plugin pour qu'il se
-  charge sans avertissement.
+- **Windows x86-64** est compilé par l'intégration continue, qui y lance aussi les tests et
+  clap-validator. Personne n'a ouvert cette version dans un hôte ni vu sa fenêtre.
+- **macOS** est pris en charge par la bibliothèque sur laquelle le plugin est construit (nih-plug),
+  mais le plugin n'y a jamais été compilé ni lancé, et il faudrait le signer pour qu'il se charge
+  sans avertissement.
 
 **Hôtes qui devraient convenir**
 
@@ -373,7 +374,8 @@ l'hôte.
   peu décalée n'arrête pas la prise. Cela n'a pas encore été essayé dans un hôte.
 - Un hôte qui joue sans dire au plugin où il en est dans le morceau retrouve son entrée intacte :
   sans position, rien ne peut être capturé ni rejoué à sa place.
-- Seul Linux a été essayé. nih-plug gère aussi Windows et macOS, mais rien n'a été testé.
+- Seul Linux a été essayé dans un hôte. La version Windows n'est faite et vérifiée que par
+  l'intégration continue ; macOS n'est pas compilé.
 
 ## Développement
 
@@ -514,23 +516,33 @@ cargo run --release --example diagnose -- voix.wav 110 sortie.wav
 ### Validation
 
 La version CLAP passe [clap-validator](https://github.com/free-audio/clap-validator) à l'exception
-d'un test, `state-invalid-random`, qui donne au plugin un mégaoctet d'octets aléatoires en guise
+des tests nommés ici. `state-invalid-random` donne au plugin un mégaoctet d'octets aléatoires en guise
 d'état. nih-plug lit la longueur annoncée au début de l'état et tente d'allouer autant de mémoire,
 ce qui interrompt le processus. Le défaut est dans la bibliothèque et n'apparaît qu'avec un fichier
-de projet endommagé.
+de projet endommagé. Les trois tests `state-reproducibility-*` sont écartés aussi : depuis juillet
+2026 le validateur attend un nouveau parcours des paramètres après le chargement d'un état, que
+nih-plug ne demande pas.
 
 ```sh
-clap-validator validate target/bundled/Tessiture.clap --only-failed --exclude state-invalid-random
+clap-validator validate target/bundled/Tessiture.clap --only-failed \
+  --exclude 'state-(invalid-random|reproducibility)'
 ```
 
 ### Intégration continue
 
-`.github/workflows/ci.yml` s'exécute à chaque push et à chaque pull request, sous Linux x86-64. Il
+`.github/workflows/ci.yml` s'exécute à chaque push et à chaque pull request. Sous Linux x86-64 il
 vérifie la mise en forme et les avertissements, lance les tests, crée les plugins, valide la version
-CLAP et met à disposition une archive contenant les deux plugins, le script d'installation, la
-licence, les README et les manuels HTML. Pousser une étiquette comme `v0.1.0`, qui doit
-correspondre à la version de `Cargo.toml`, publie en plus une version avec cette archive et sa somme
-de contrôle :
+CLAP avec clap-validator et met à disposition une archive contenant les deux plugins, le script
+d'installation, la licence et les README et les manuels
+HTML. Sous Windows x86-64 il lance les tests, crée les plugins, les valide et met à disposition une
+archive zip, qui contient `install.bat` : un double-clic copie le plugin CLAP dans
+`%LOCALAPPDATA%\Programs\Common\CLAP`, le dossier de l'utilisateur courant, sans droits
+d'administrateur (`install.bat vst3` pour le plugin VST3, `install.bat uninstall` pour retirer les
+deux). **Personne n'a lancé la version Windows dans un hôte, et ce script n'a jamais été exécuté
+sur une machine Windows.** Pousser une étiquette comme `v0.1.0`,
+qui doit correspondre à la version de `Cargo.toml`, publie en plus une version avec ces archives et
+leurs sommes de contrôle. C'est la version Linux qui décide : si Windows échoue, la version sort
+sans son archive. macOS n'est pas compilé.
 
 ```sh
 git tag v0.1.0

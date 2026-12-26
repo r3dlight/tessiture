@@ -65,13 +65,16 @@ jobs:
       - name: Validate the CLAP plugin
         # state-invalid-random is left out: nih-plug allocates whatever length a damaged state
         # announces, which aborts the process. The fault is in the framework, not in Tessiture.
+        # state-reproducibility-* are left out too: since July 2026 the validator wants a parameter
+        # rescan after a state is loaded, which nih-plug does not ask for. The state itself comes
+        # back identical: the three tests pass with the validator from just before that change.
         run: |
           if ! command -v clap-validator >/dev/null; then
             cargo install --locked --git https://github.com/free-audio/clap-validator.git \
               --rev "$CLAP_VALIDATOR_REV" clap-validator
           fi
           clap-validator validate target/bundled/Tessiture.clap --only-failed \
-            --exclude state-invalid-random
+            --exclude 'state-(invalid-random|reproducibility)'
 
       - name: Package
         id: package
@@ -102,10 +105,76 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: test "$GITHUB_REF_NAME" = "v$VERSION"
 
+  windows:
+    name: Test and bundle (Windows x86-64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/clap-validator*
+            target
+          key: windows-${{ env.CLAP_VALIDATOR_REV }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-${{ env.CLAP_VALIDATOR_REV }}-
+
+      - name: Tests
+        run: cargo test --lib --locked
+
+      - name: Bundle the plugins
+        run: cargo xtask bundle tessiture --release --locked
+
+      - name: Validate the CLAP plugin
+        # The same tests are left out as on Linux, for the same reasons.
+        run: |
+          if ! command -v clap-validator >/dev/null; then
+            cargo install --locked --git https://github.com/free-audio/clap-validator.git \
+              --rev "$CLAP_VALIDATOR_REV" clap-validator
+          fi
+          clap-validator validate target/bundled/Tessiture.clap --only-failed \
+            --exclude 'state-(invalid-random|reproducibility)'
+
+      - name: Package
+        id: package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          name="Tessiture-$version-windows-x86_64"
+          mkdir -p "dist/$name/manual"
+          cp -R target/bundled/Tessiture.clap target/bundled/Tessiture.vst3 "dist/$name/"
+          cp LICENSE README.md README.fr.md packaging/install.bat "dist/$name/"
+          cp docs/html/*.html "dist/$name/manual/"
+          cd dist
+          7z a -bd "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
   release:
     name: Publish a release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    # The Linux build decides: a failure on Windows leaves its archive out of the release, and
+    # does not hold it back.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+    needs: [build, windows]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -121,7 +190,12 @@ jobs:
           cat > notes.md <<EOF
           ## Installing
 
-          For Linux x86-64, built on Ubuntu 22.04. Download \`$archive\` below, then:
+          Only the Linux build has been tried in a host. The Windows build is made and checked by
+          the continuous integration, and has never been run in a host.
+
+          ### Linux x86-64 (built on Ubuntu 22.04)
+
+          Download \`$archive\` below, then:
 
           \`\`\`sh
           tar xzf $archive
@@ -130,10 +204,21 @@ jobs:
           \`\`\`
 
           This copies the CLAP plugin to \`~/.clap\`. For a host that only supports VST3, run
-          \`./install.sh vst3\` instead. Then rescan the plugins in the host. The user manual is in
-          the \`manual\` folder, in English and in French.
+          \`./install.sh vst3\` instead.
 
-          To check the download: \`sha256sum -c $archive.sha256\`
+          ### Windows x86-64
+
+          Unzip the \`windows-x86_64\` archive and double-click \`install.bat\` in it: it copies
+          the CLAP plugin to \`%LOCALAPPDATA%\\Programs\\Common\\CLAP\`, the folder of the
+          current user, without administrator rights. For a host that only supports VST3, run
+          \`install.bat vst3\` from a command prompt instead. Or copy \`Tessiture.clap\` by hand to
+          \`C:\\Program Files\\Common Files\\CLAP\`, or the \`Tessiture.vst3\` folder to
+          \`C:\\Program Files\\Common Files\\VST3\`.
+
+          Install only one of the two formats, then rescan the plugins in the host. The user manual
+          is in the \`manual\` folder, in English and in French.
+
+          To check a download: \`sha256sum -c\` on its \`.sha256\` file.
           EOF
 
       - name: Publish the release
