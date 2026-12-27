@@ -359,7 +359,11 @@ impl Vst3Plugin for Tessiture {
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::PitchShift];
 }
 
+// Left out when the crate is used as a library by a program that holds several plugins: each
+// would otherwise define the same entry points.
+#[cfg(feature = "export")]
 nih_export_clap!(Tessiture);
+#[cfg(feature = "export")]
 nih_export_vst3!(Tessiture);
 
 #[cfg(test)]

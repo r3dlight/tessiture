@@ -8,6 +8,11 @@ license = "GPL-3.0-or-later"
 [workspace]
 members = ["xtask"]
 
+[features]
+default = ["export"]
+# The entry points that make the library a plugin.
+export = []
+
 [lib]
 crate-type = ["cdylib", "lib"]
 
