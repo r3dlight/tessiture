@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "tessiture"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64",
  "nih_plug",
