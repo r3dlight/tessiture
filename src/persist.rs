@@ -6,6 +6,7 @@
 
 use crate::analysis::{Note, Reading};
 use crate::capture::Shared;
+use crate::worker::{Hand, Task};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use nih_plug::params::persist::PersistentField;
@@ -189,15 +190,14 @@ fn decode_16_bit(pcm: &str) -> Option<Vec<f32>> {
 }
 
 /// Persistent field of the plugin: it reads and writes the shared state directly.
-pub struct TakeState(pub Arc<Shared>);
+pub struct TakeState(pub Arc<Shared>, pub Hand);
 
 impl<'a> PersistentField<'a, SavedTake> for TakeState {
     fn set(&self, saved: SavedTake) {
         // Analysing a long take takes a few seconds: it must not block the host while it loads the
         // project.
-        let shared = self.0.clone();
-        let number = shared.begin_restore();
-        std::thread::spawn(move || shared.restore_if_latest(&saved, number));
+        let number = self.0.begin_restore();
+        self.1.must_run(Task::Restore(Box::new(saved), number));
     }
 
     fn map<F, R>(&self, f: F) -> R
@@ -213,6 +213,7 @@ mod tests {
     use super::*;
     use crate::analysis::synth_melody;
     use crate::capture::CaptureBuffer;
+    use crate::worker::Worker;
     use std::sync::atomic::Ordering;
 
     /// A take as projects saved it before it was kept in full.
@@ -563,7 +564,7 @@ mod tests {
         }
     }
 
-    /// The host hands the state over and the take is restored on a thread of its own: whether the
+    /// The host hands the state over and the take is restored on the plugin's worker thread: whether the
     /// host announces its sample rate before or after the take arrives, a take recorded at
     /// another rate is dropped, and one recorded at that rate stays.
     #[test]
@@ -572,14 +573,16 @@ mod tests {
         // The host is already running when the state arrives.
         let shared = Arc::new(Shared::new());
         shared.set_host_rate(48_000.0);
-        TakeState(shared.clone()).set(saved.clone());
+        let worker = Worker::new(shared.clone());
+        TakeState(shared.clone(), worker.hand()).set(saved.clone());
         wait_for_restore(&shared);
         assert!(shared.analysis.lock().is_none(), "a take at 44.1 kHz stays at 48 kHz");
         assert!(shared.playback.lock().ranges.is_empty());
 
         // The host starts while the take is on its way, or once it is there.
         let shared = Arc::new(Shared::new());
-        TakeState(shared.clone()).set(saved.clone());
+        let worker = Worker::new(shared.clone());
+        TakeState(shared.clone(), worker.hand()).set(saved.clone());
         shared.set_host_rate(48_000.0);
         wait_for_restore(&shared);
         assert!(shared.analysis.lock().is_none());
@@ -587,7 +590,8 @@ mod tests {
         // At the rate of the take, it stays.
         let shared = Arc::new(Shared::new());
         shared.set_host_rate(44_100.0);
-        TakeState(shared.clone()).set(saved.clone());
+        let worker = Worker::new(shared.clone());
+        TakeState(shared.clone(), worker.hand()).set(saved.clone());
         shared.set_host_rate(44_100.0);
         wait_for_restore(&shared);
         assert_eq!(
@@ -602,7 +606,8 @@ mod tests {
         let (first, second) = (saved_at(44_100.0), saved_at(48_000.0));
         for _ in 0..8 {
             let shared = Arc::new(Shared::new());
-            let field = TakeState(shared.clone());
+            let worker = Worker::new(shared.clone());
+            let field = TakeState(shared.clone(), worker.hand());
             field.set(first.clone());
             field.set(second.clone());
             wait_for_restore(&shared);

@@ -13,12 +13,15 @@ pub mod persist;
 pub mod scale;
 pub mod shift;
 pub mod tract;
+pub mod worker;
 
 use capture::{AuditionPlayer, CaptureBuffer, Recorder, Shared, MAX_CAPTURE_SECONDS};
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+pub use worker::Task;
+use worker::Worker;
 
 pub struct Tessiture {
     params: Arc<TessitureParams>,
@@ -32,6 +35,8 @@ pub struct Tessiture {
     /// The transport is taken as stopped whatever the host says: only set by a demo mode, where
     /// the standalone build has no transport to stop.
     stopped: bool,
+    /// Does the long work. Last, so that it ends after everything that could hand it a task.
+    worker: Worker,
 }
 
 #[derive(Params)]
@@ -57,17 +62,10 @@ pub struct TessitureParams {
 /// The change counter wraps to zero after this value.
 pub(crate) const REVISIONS: i32 = 1_000_000;
 
-pub enum Task {
-    Analyze,
-    /// Recomputes the playback after a note was moved.
-    Render,
-    /// Prepares the note the user wants to hear alone.
-    Audition,
-}
-
 impl Default for Tessiture {
     fn default() -> Self {
         let shared = Arc::new(Shared::new());
+        let worker = Worker::new(shared.clone());
         // To work on the interface without a host: TESSITURE_DEMO=1 preloads a melody,
         // TESSITURE_DEMO=arm arms the take at startup, TESSITURE_DEMO=edit moves some notes,
         // TESSITURE_DEMO=low takes the melody an octave down and holds the transport stopped, as it
@@ -124,7 +122,7 @@ impl Default for Tessiture {
                 editor_state: EguiState::from_size(width, height),
                 language: Arc::default(),
                 scale: Arc::new(parking_lot::RwLock::new(demo_scale)),
-                take: persist::TakeState(shared.clone()),
+                take: persist::TakeState(shared.clone(), worker.hand()),
                 revision: IntParam::new(
                     "Revision",
                     0,
@@ -141,6 +139,7 @@ impl Default for Tessiture {
             recorder: Recorder::default(),
             audition: AuditionPlayer::default(),
             stopped: matches!(std::env::var("TESSITURE_DEMO").as_deref(), Ok("low" | "listen")),
+            worker,
         }
     }
 }
@@ -166,27 +165,29 @@ impl Plugin for Tessiture {
     ];
 
     type SysExMessage = ();
-    type BackgroundTask = Task;
+    /// The end of a take, seen from the audio thread: the only task that goes through the host.
+    type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
-        let shared = self.shared.clone();
-        Box::new(move |task| match task {
-            Task::Analyze => shared.analyze_capture(),
-            Task::Render => shared.render(),
-            Task::Audition => shared.audition(),
+        // Passed on to the plugin's own thread, so that the long tasks run one at a time.
+        let hand = self.worker.hand();
+        Box::new(move |()| {
+            hand.run(Task::Analyze);
         })
     }
 
-    fn editor(&mut self, async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        // The host's executor holds this instance: kept by the interface, it would keep the
+        // instance alive after the host destroyed it. See the `worker` module.
         editor::create(
             self.params.editor_state.clone(),
             self.shared.clone(),
             self.params.language.clone(),
-            async_executor,
+            self.worker.hand(),
             self.params.scale.clone(),
             self.params.clone(),
         )
@@ -274,7 +275,7 @@ impl Plugin for Tessiture {
             self.shared.armed.store(false, Ordering::Release);
             self.shared.analyzing.store(true, Ordering::Release);
             self.shared.capturing.store(false, Ordering::Release);
-            context.execute_background(Task::Analyze);
+            context.execute_background(());
         }
 
         // Playback of the moved notes. If the interface happens to be replacing the rendering, this

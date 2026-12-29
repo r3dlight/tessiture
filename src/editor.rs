@@ -6,8 +6,8 @@ use crate::grid::Tempo;
 use crate::i18n::{Lang, Strings};
 use crate::scale::{Scale, ScaleKind};
 use crate::shift::{self, NoteEdit, TimeMap, MAX_SHIFT, MAX_TIME_SHIFT, MAX_TONE};
-use crate::{Task, Tessiture, TessitureParams, REVISIONS};
-use nih_plug::prelude::{AsyncExecutor, Editor};
+use crate::{Task, TessitureParams, REVISIONS};
+use nih_plug::prelude::Editor;
 use nih_plug_egui::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2,
 };
@@ -196,7 +196,7 @@ struct State {
     /// Language setting saved with the plugin state, and the matching texts.
     language: Arc<RwLock<String>>,
     text: &'static Strings,
-    /// Hands a task to the host, which runs it off the audio and interface threads.
+    /// Hands a task to the plugin's worker, which runs it off the audio and interface threads.
     run: Arc<dyn Fn(Task) + Send + Sync>,
     /// Scale the notes snap to, saved with the plugin state.
     scale: Arc<RwLock<Scale>>,
@@ -588,7 +588,7 @@ pub fn create(
     egui_state: Arc<EguiState>,
     shared: Arc<Shared>,
     language: Arc<RwLock<String>>,
-    executor: AsyncExecutor<Tessiture>,
+    hand: crate::worker::Hand,
     scale: Arc<RwLock<Scale>>,
     params: Arc<TessitureParams>,
 ) -> Option<Box<dyn Editor>> {
@@ -598,7 +598,9 @@ pub fn create(
         State::new(
             shared,
             language,
-            Arc::new(move |task| executor.execute_background(task)),
+            Arc::new(move |task| {
+                hand.run(task);
+            }),
             scale,
             params,
         ),
@@ -2636,6 +2638,7 @@ fn note_name(midi: i32) -> String {
 mod tests {
     use super::*;
     use crate::capture::AuditionPlayer;
+    use crate::Tessiture;
     use parking_lot::Mutex;
 
     /// The interface without a window or a host: frames are drawn into nothing, the pointer is
@@ -2724,7 +2727,7 @@ mod tests {
             self.cursor = output.platform_output.cursor_icon;
             for task in std::mem::take(&mut *self.tasks.lock()) {
                 match task {
-                    Task::Analyze => {}
+                    Task::Analyze | Task::Restore(..) => {}
                     Task::Render => {
                         self.renders += 1;
                         self.state.shared.render();
